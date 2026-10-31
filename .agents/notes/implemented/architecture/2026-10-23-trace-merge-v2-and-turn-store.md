@@ -1,6 +1,6 @@
 # Agent Note: trace 合并语义 v2 与轮次行级存储
 
-Status: implemented
+Status: superseded（trace 功能已整体下线，见 `2026-10-31-remove-trace-feature.md`；本文只作历史实现记录）
 
 ## Decision
 
