@@ -139,3 +139,11 @@ $ journalctl -u pony-sentry --since '-6 min' | grep -iE 'error|warn|panic'
 结论 PASS。同窗口内既有门禁 `verify-note.sh` 仍为 exit 1（FAIL 项为
 `implemented/architecture/2026-10-23-trace-merge-v2-and-turn-store.md` 的 `Status: superseded` 与目录不一致，
 父提交 32fc666 同样失败，非本次变更引入）；本 note 单文件校验 `verify-note.sh <note>` exit 0。
+
+## 9. 遗留修复（同日补齐）
+
+上述 1.7 遗留已在本轮修复：被取代的合并语义 v2 决策 `git mv` 到
+`.agents/notes/archived/architecture/2026-10-23-trace-merge-v2-and-turn-store.md`（Status 还原为归档快照原貌
+`implemented`），取代关系改由 `implemented/architecture/2026-10-31-remove-trace-feature.md` 链入，
+并修正 `proposed/process/2026-10-23-pony-sentry-trace-diagnosability-audit.md` 的入链路径。
+复验：`verify-note.sh` exit 0；`ponygo status` 级自洽验证通过（L0-L1 全 PASS）。

@@ -15,6 +15,9 @@ trace 采集（`POST/GET/PATCH /api/v1/traces`、`traces`/`trace_turns` 行级�
 
 删除 trace 面全部代码与配套，**issue 监控与 crash 上报链路零改动**：
 
+- **被取代的实现记录**：`.agents/notes/archived/architecture/2026-10-23-trace-merge-v2-and-turn-store.md`
+  （已归档（冻结快照）；合并语义 v2 与轮次行级存储，本文整体取代其结论）。
+
 - **HTTP 面**：删除 `POST /api/v1/traces`、`GET /api/v1/traces`、`GET/PATCH /api/v1/traces/:id`；
   删除停收门中间件 `trace_ingest_gate` 与 `TraceIngestSwitch`（无路由可挂后不再保留 kill switch）。
   未命中路由由 axum 统一 404。

@@ -17,7 +17,9 @@ pony-sentry 现有 trace 通道按「评测语料」定位设计（`EvalStatus` 
 
 本 note 记录审核结论与后续改造提案；本轮**不实施**任何代码变更（用户明确「只审核评估」）。
 
-已落地部分见 `.agents/notes/implemented/architecture/2026-10-23-trace-merge-v2-and-turn-store.md`（合并 v2 + 轮次存储 + 诊断标注）。
+已落地部分见 `.agents/notes/archived/architecture/2026-10-23-trace-merge-v2-and-turn-store.md`
+（已归档（冻结快照）；合并 v2 + 轮次存储 + 诊断标注，结论已被
+`implemented/architecture/2026-10-31-remove-trace-feature.md` 整体取代）。
 
 关联既有决策：`.agents/notes/implemented/feature/2026-10-17-trace-ui-interrupt-and-collapsible-tool-calls.md`（trace 展示层，明确 UI 不反向约束上报 schema）、
 `.agents/notes/implemented/feature/2026-10-21-multienv-issue-dimensions-and-ingest-idempotency.md`（traces 移出公网与保留期）。
