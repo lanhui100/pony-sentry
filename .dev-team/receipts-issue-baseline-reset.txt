@@ -14,6 +14,9 @@ $ sha256sum …
 6d1b0bc8323135d043dbb928f65ce1816cc1e9e9abec05382793c42646643a15  issues_events_20261031T031043Z.sql
 $ grep -n "PostgreSQL database dump complete" …
 1848:-- PostgreSQL database dump complete
+$ chmod 700 /home/dm/backups/ponysentry-issue-reset-20261031 && chmod 600 <dir>/*
+drwx------ dm dm …  （目录 700；baseline.sql / baseline.txt / delete.sql / delete.txt /
+                     issues_events_20261031T031043Z.sql 均 600，仅本机用户可读）
 ```
 
 可恢复性实测（临时库 `ponysentry_reset_verify`，恢复后复算，随后 drop）：
@@ -125,3 +128,14 @@ $ journalctl -u pony-sentry --since '-6 min' | grep -iE 'error|warn|panic'
 
 - `traces` 48 行 / `trace_turns` 69 行（trace 链路，ingest 已关闭 `PONY_TRACE_INGEST_ENABLED=0`）；
 - `ingest_metrics` 37 行（历史治理计数；`created` 累计不再与 `issues` 行数相等，契约 §5 明确两者不得互修）。
+
+## 8. 独立复验（verifier，只读；未动生产库与源码）
+
+在新建临时库 `ponysentry_verify_team` 中独立恢复备份：`restore_exit=0`，复算
+`issues=172 / events=1460 / orphan_events=0`，随后 `DROP DATABASE`（现存库仅 `ponysentry`、`ponysentry_test`）；
+生产库复算 `issues|0 events|0 traces|48 trace_turns|69 ingest_metrics|37`；API 独立命中
+`200 + x-total-count: 0 + []`、`stored_rows=0/total=0`、archive `dry_run matched=0`；
+`reset-smoke` 残留搜索 0 行；`/healthz` 200；journal 30 分钟无 error/panic/WARN。
+结论 PASS。同窗口内既有门禁 `verify-note.sh` 仍为 exit 1（FAIL 项为
+`implemented/architecture/2026-10-23-trace-merge-v2-and-turn-store.md` 的 `Status: superseded` 与目录不一致，
+父提交 32fc666 同样失败，非本次变更引入）；本 note 单文件校验 `verify-note.sh <note>` exit 0。
