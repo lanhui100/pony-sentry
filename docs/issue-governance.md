@@ -10,6 +10,15 @@
 **归档不是删除**：归档只写 `issues.archived_at`（时间戳），`status`、`count`、`events` 行全部不变；
 归档项默认从列表与统计中排除，但**可查询**（`archived=only|include`）且**可恢复**（`unarchive`）。
 
+### 0.1 正式处理基线
+
+- **基线时刻 `2026-10-31T03:11:17Z`**：只有 `first_seen_at >= 基线` 的 issue 进入正式处理；
+  库中不存在更早的 issue 行（`archived=include` 也查不到），`events` 随 `ON DELETE CASCADE` 一并清空。
+- 这是**数据基线重置**，不是归档：没有 `archived_at` 残留，也不存在可 `unarchive` 的旧行。
+- 重放基线之前的旧事件会按新 issue 重新创建（`event_key` 幂等记录已随事件行删除）。
+- 决策与替代方案：`.agents/notes/implemented/process/2026-10-31-reset-issue-baseline.md`；
+  原始收据：`.dev-team/receipts-issue-baseline-reset.txt`。
+
 ## 1. 数据模型与迁移
 
 两个新列（`issues`）：
@@ -176,7 +185,8 @@ ingest 写入命中「已归档」且写入后状态属**活跃态**（`unresolv
 - `sum(series[].events) == events.stored_rows`（两侧共用同一 WHERE）。
 - 两个事件口径**必须分开读**：`events.total` 是聚合计数（`issues.count` 之和），`events.stored_rows` 是
   `events` 表真实行数；历史重放写入的行可能多于聚合计数，两者不得相加、不得互相修正。
-  生产 `project=pony-agent` 实测：`issues.total=11`、`events.total=185`、`events.stored_rows=196`。
+  基线重置前生产 `project=pony-agent` 实测（口径示例，非当前值）：`issues.total=11`、`events.total=185`、
+  `events.stored_rows=196`；两者相差 11 行即历史重放写入量。
 
 ## 6. 治理指标：`GET /api/v1/ingest/stats`
 

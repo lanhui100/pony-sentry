@@ -1,0 +1,127 @@
+# 收据：issue 基线重置（2026-10-31T03:11Z）
+
+决策记录：`.agents/notes/implemented/process/2026-10-31-reset-issue-baseline.md`
+人读契约：`docs/issue-governance.md` §0.1
+执行者：lead（本机 devserver，`pony-sentry.service` + Postgres `ponysentry` @ `10.43.206.170:5432`）
+
+## 1. 备份（删除前）
+
+```
+$ kubectl -n dev exec job-copilot-postgres-0 -- pg_dump -U job_copilot -d ponysentry \
+    --no-owner --no-privileges -t public.issues -t public.events
+→ /home/dm/backups/ponysentry-issue-reset-20261031/issues_events_20261031T031043Z.sql (2,443,107 B)
+$ sha256sum …
+6d1b0bc8323135d043dbb928f65ce1816cc1e9e9abec05382793c42646643a15  issues_events_20261031T031043Z.sql
+$ grep -n "PostgreSQL database dump complete" …
+1848:-- PostgreSQL database dump complete
+```
+
+可恢复性实测（临时库 `ponysentry_reset_verify`，恢复后复算，随后 drop）：
+
+```
+$ psql -d popstgres -c "create database ponysentry_reset_verify"
+$ psql -d ponysentry_reset_verify -v ON_ERROR_STOP=1 -f <dump>   → RESTORE_OK
+$ psql -d ponysentry_reset_verify -At -c "select (select count(*) from issues), (select count(*) from events)"
+172|1460
+$ psql -d postgres -c "drop database ponysentry_reset_verify"    → DROP DATABASE
+```
+
+## 2. 删除前基线（生产库实测）
+
+```
+snapshot_at_utc|2026-10-31 03:11:13.006805
+issues_total|172
+events_total|1460
+issue_first_seen_min|2026-10-09 07:33:36.557319+00
+issue_last_seen_max|2026-10-31 02:20:05.815782+00
+--- by_status
+ignored|124
+unresolved|41
+resolved|5
+in_progress|2
+--- by_project
+job_copilot|106
+ponyllm|29
+<null>|16
+pony-agent|11
+campus_collector|9
+pony-sentry-governance-smoke|1
+--- by_level
+error|150
+warning|15
+info|4
+fatal|3
+```
+
+## 3. 删除（单事务，events 级联）
+
+```
+BEGIN
+DELETE 172
+deleted_at_utc|2026-10-31 03:11:17.260345
+issues_after|0
+events_after|0
+COMMIT
+```
+
+## 4. 删除后机械验收
+
+```
+$ psql -At -c "select (select count(*) from issues),(select count(*) from events),
+                      (select count(*) from traces),(select count(*) from trace_turns)"
+0|0|48|69
+```
+
+```
+$ curl -s -D - -o /dev/null "http://127.0.0.1:3000/api/v1/issues?limit=5" -H "x-admin-token: <ADMIN_TOKEN>"
+HTTP/1.1 200 OK
+x-total-count: 0
+x-archived-mode: exclude
+body: []
+
+$ curl -s "http://127.0.0.1:3000/api/v1/stats" -H "x-admin-token: <ADMIN_TOKEN>"
+{"events":{"stored_rows":0,"total":0,"by_level":{},"by_environment":{},"by_release":{}},
+ "issues":{"total":0,"by_status":{},"by_level":{},"by_environment":{}},"include_archived":false, …}
+
+$ curl -s -X POST "http://127.0.0.1:3000/api/v1/issues/archive" -d '{"dry_run":true}' -H "x-admin-token: <ADMIN_TOKEN>"
+{"dry_run":true,"matched":0,"archived":0, …}
+```
+
+## 5. 新 issue 可正常创建（合成探针，随后删除）
+
+```
+$ curl -s -X POST "http://127.0.0.1:3000/api/v1/ingest" -H "x-client-token: <CLIENT_TOKEN>" \
+    -d '{"platform":"reset-smoke-20261031T031139Z","environment":"reset-smoke","message":"post-reset ingest smoke",
+         "level":"info","error_type":"ResetSmoke","event_id":"reset-smoke-20261031T031139Z"}'
+HTTP 201
+{"result":"created","status":"unresolved","issue_id":"77af5b36-…","fingerprint":"4873387205ba…","count":1,"duplicate":false, …}
+
+$ curl -s -D - "http://127.0.0.1:3000/api/v1/issues?limit=5"
+x-total-count: 1
+[{"id":"77af5b36-…","environment":"reset-smoke","first_seen_at":"2026-10-31T03:11:39.627230Z","status":"unresolved", …}]
+
+# 合成探针回收（避免污染正式处理队列）
+$ psql -c "delete from public.issues where environment='reset-smoke' returning id"
+77af5b36-8fd9-4c43-965b-b4fda7a3aa8f
+issues_after_cleanup|0
+events_after_cleanup|0
+
+# 通知 relay 未外发（NOTIFY_PROJECTS=job_copilot，探针 project 为空）
+journalctl -u pony-sentry-notify:
+  2026-10-31T11:11:39+0800 notify: skip project=''（不在 NOTIFY_PROJECTS=['job_copilot']）
+```
+
+## 6. 服务健康
+
+```
+$ curl -s http://127.0.0.1:3000/healthz
+{"db":"up","status":"ok"} HTTP 200
+
+$ journalctl -u pony-sentry --since '-6 min' | grep -iE 'error|warn|panic'
+（无输出）
+```
+
+## 7. 未纳入清理范围（保持不动）
+
+- `traces` 48 行 / `trace_turns` 69 行（trace 链路，ingest 已关闭 `PONY_TRACE_INGEST_ENABLED=0`）；
+- `ingest_metrics` 37 行（历史治理计数；`created` 累计不再与 `issues` 行数相等，契约 §5 明确两者不得互修）。
