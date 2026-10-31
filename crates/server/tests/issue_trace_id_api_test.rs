@@ -24,13 +24,11 @@ async fn test_server() -> TestServer {
     repo.migrate().await.unwrap();
     let state = AppState {
         repo,
-        trace_repo: None,
         client_token: None,
         admin_token: Some(ADMIN_TOKEN.into()),
         webhook_url: None,
         metrics: std::sync::Arc::default(),
         metrics_token: None,
-        notifier: std::sync::Arc::default(),
         sessions: Default::default(),
     };
     TestServer::new(create_app_with_state(state)).unwrap()

@@ -29,21 +29,6 @@ path = "api_admin_auth_contract.rs"
 name = "api_tailnet_trust_contract"
 path = "api_tailnet_trust_contract.rs"
 
-# 契约：.dev-team/trace-fix-contract.md（FROZEN v1，§C9 C9.1–C9.10）
-[[test]]
-name = "acceptance_trace_v2"
-path = "acceptance_trace_v2.rs"
-
-# 契约：.dev-team/trace-fix-contract.md amend v1.5（M-04/W-05/I-01/I-02/I-07/W-04/I-04/I-06/I-09/M-03）
-[[test]]
-name = "acceptance_trace_v2_ext"
-path = "acceptance_trace_v2_ext.rs"
-
-# 契约：.dev-team/trace-fix-contract.md amend v1.6（负向/对抗语义 8 条）
-[[test]]
-name = "acceptance_trace_v2_ext2"
-path = "acceptance_trace_v2_ext2.rs"
-
 # 契约：.dev-team/contract-issue-governance.md（FROZEN v1.0，A1-A10）
 [[test]]
 name = "acceptance_issue_governance"

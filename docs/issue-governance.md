@@ -197,7 +197,6 @@ by_project:[{project,received,accepted,suppressed_ignored}], series:[{bucket,rec
 - `POST /api/v1/ingest` 的路径、请求体解析、响应字段（`result/status/issue_id/event_id/fingerprint/count/duplicate/warnings`）
   与状态码（201/200/400/401/413/410）；fingerprint v3 计算；`event_id` 幂等（含 `uq_events_event_key` 唯一约束与并发归一 duplicate）。
 - `/metrics` 的指标名/标签/HELP（治理指标走 DB，不走 Prometheus 输出）。
-- traces 侧契约（`docs/trace-contract.md`）。
 
 显式行为变更（已评估消费者）：列表/事件分页非法 `status`/`level`/`limit`/`offset` 由静默忽略改为 400；
 列表默认排除归档项；事件排序补 `id` 次级键；`PATCH /api/v1/issues/archive` 因静态段优先返回 405。

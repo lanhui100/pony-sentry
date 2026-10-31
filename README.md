@@ -38,12 +38,10 @@ DATABASE_URL="sqlite:/tmp/ponysentry.db?mode=rwc" PORT=3000 \
 | `PONY_ISSUE_ARCHIVE_TTL_SECS` | 未设置 | 设置后**优先于** `_TTL_DAYS`（测试/精细控制用） |
 | `PONY_ISSUE_ARCHIVE_INTERVAL_SECS` | `3600`（最小 1） | 归档扫描周期；启动后在 schema 迁移成功后立即跑首轮，失败按 `min(interval,60s)` 退避 |
 | `RETENTION_DAYS_EVENTS` | `180` | events 保留天数 |
-| `RETENTION_DAYS_TRACES` | `90` | traces 保留天数 |
 | `METRICS_TOKEN` | 空（不鉴权） | 设置后 `/metrics` 需 `x-metrics-token` 或 `Authorization: Bearer`；空值保持探针免鉴权 |
 | `RETENTION_DISABLED` | 未设置 | `=1` 关闭每日清理任务 |
 | `RETENTION_DRY_RUN` | 未设置 | `=1` 只打印清理计划不删除（首次上线观察用） |
 | `PONY_REINDEX_FINGERPRINTS` | 未设置 | `=1` 执行一次全量指纹重索引后退出。**会重塑 issue 分组，仅运维手动执行** |
-| `PONY_TRACE_INGEST_ENABLED` | `1`（开启） | tracing 接收开关（kill switch）：`0`/`false`/`off`（大小写不敏感、去空白）关闭后，`POST /api/v1/traces`、`GET /api/v1/traces`、`GET /api/v1/traces/:id`、`PATCH /api/v1/traces/:id` 一律返回 `410 Gone` + `{"error":"trace_ingest_disabled","message":"tracing moved to tempo+langfuse"}`，且在处理器之前拦截（不写库、不递增 trace 指标）；`/healthz`、`POST /api/v1/ingest`、`GET/PATCH /api/v1/issues*`、`/metrics` 行为不变。未设置/空值/其它值 = 开启 |
 | `RUST_LOG` | — | tracing 过滤（结构化日志带 `request_id`/`issue_id` 关联字段） |
 
 ### Web 控制台会话
@@ -151,9 +149,9 @@ Web 产物**不再内嵌 ADMIN_TOKEN**，也不使用 localStorage 保存静态�
 
 | 端点 | 无凭证 | 仅配 `CLIENT_TOKEN` | 配了 `ADMIN_TOKEN` |
 | :--- | :--- | :--- | :--- |
-| `POST /api/v1/ingest`、`POST /api/v1/traces` | 未配置 token 时放行；配置后 401 | ✅ | ✅ |
-| `GET /api/v1/issues*`、`/projects`、`/traces*` | `401` | ✅ 静态 token 或会话 Cookie | ✅ 静态 token 或会话 Cookie |
-| `PATCH /api/v1/issues/:id`、`/traces/:id` | `401` | ✅ 静态 token；Cookie 会话需 CSRF | ✅ 静态 token；Cookie 会话需 CSRF |
+| `POST /api/v1/ingest` | 未配置 token 时放行；配置后 401 | ✅ | ✅ |
+| `GET /api/v1/issues*`、`/projects` | `401` | ✅ 静态 token 或会话 Cookie | ✅ 静态 token 或会话 Cookie |
+| `PATCH /api/v1/issues/:id` | `401` | ✅ 静态 token；Cookie 会话需 CSRF | ✅ 静态 token；Cookie 会话需 CSRF |
 | `POST/GET/DELETE /api/v1/auth/session` | 登录/查询/注销会话 | 登录可用 CLIENT_TOKEN | 登录可用 ADMIN_TOKEN |
 
 - 两个 token 都未配置时，读接口与 PATCH **fail-closed** 返回 `503 {"error":"admin_token_not_configured"}`，
@@ -184,27 +182,10 @@ Web 产物**不再内嵌 ADMIN_TOKEN**，也不使用 localStorage 保存静态�
 - `/healthz` 与 `/metrics` 不鉴权（探针/抓取面）；`/healthz` 做 DB 探活（2s 超时），
   DB 不通 → `503 {"status":"degraded","db":"down"}`；`/metrics` 暴露
   `pony_sentry_issues_total{status,environment}`、`pony_sentry_events_total`、
-  `pony_sentry_ingest_requests_total{result}`、`pony_sentry_ingest_level_degraded_total`，
-  以及 trace 面四个指标：`pony_sentry_traces_total{project,turn_status}`、
-  `pony_sentry_trace_turns_total{status}`、`pony_sentry_trace_status_conflicts_total`、
-  `pony_sentry_trace_ingest_rejected_total{reason}`。
+  `pony_sentry_ingest_requests_total{result}`、`pony_sentry_ingest_level_degraded_total`。
 
 **retention（契约 R11.1）**：进程启动 30s 后首轮，此后每 24h 分批（5000 行/批，批间释放事务）
-删除过期 `events`/`traces`；`issues` 聚合行永久保留、`count` 不回退。
-
-## trace（Agent 轨迹）
-
-`POST /api/v1/traces`（`x-client-token`）写入；`GET /api/v1/traces[/:id]`、`PATCH`（admin）读取与评审批注。
-**字段/合并/诊断/指标的唯一契约在 [`docs/trace-contract.md`](docs/trace-contract.md)**，这里只列三个最容易踩的语义：
-
-- **同 `(session_id, turn_id)` 增量合并，终态单调**：非终态→终态可覆盖，终态不会被迟到的非终态回退；
-  重复上报不会丢 `error`/`tool_calls` 的迟到补全。
-- **totals 是派生值**：`total_*` 由轮次求和，客户端上报值不落库；`payload.eval_status` 不再存在（列是唯一真源）。
-- **服务端诊断**：`turns[].diagnostics` 标注 `error_contract:"missing"` / `status_conflict` / `error_missing`，
-  控制台据此红/黄标；诊断在脱敏之后生成，不携带原始错误文本。
-
-`traces` 每 `session_id` 一行（聚合视图），`trace_turns` 每轮次一行（权威存储）；并发上报由
-PG `pg_advisory_xact_lock` / SQLite `BEGIN IMMEDIATE` 串行化。指标见 `/metrics` 的 `pony_sentry_trace*`。
+删除过期 `events`；`issues` 聚合行永久保留、`count` 不回退。
 
 ## limitations
 
@@ -221,8 +202,8 @@ PG `pg_advisory_xact_lock` / SQLite `BEGIN IMMEDIATE` 串行化。指标见 `/me
   （Bearer/JWT、`api_key=`/`password=`/`secret=` 形式、用户主目录路径），
   不覆盖任意 `keyword=value` 组合；命中不了的自定义密钥仍需上报侧先行脱敏。
 - **公网暴露面**：`deploy/k3s/app.yaml` 的公网 Ingress 只放行 `POST /api/v1/ingest`（Exact）与
-  `/healthz`；`/api/v1/traces` 与全部读接口仅集群内 svc / tailnet 可达，公网访问返回 404。
-  Web 控制台同样只走 tailnet。**管理路由（`/api/v1/issues*`、`/api/v1/projects`、`/api/v1/traces*`、
+  `/healthz`；全部读接口仅集群内 svc / tailnet 可达，公网访问返回 404。
+  Web 控制台同样只走 tailnet。**管理路由（`/api/v1/issues*`、`/api/v1/projects`、
   `/api/v1/auth/session`）不得加任何公网 Ingress**——尤其开启 tailnet 信任后，公网入口会把「免 token 读」
   直接暴露给外网。
 - **单副本**：无多副本 HA / leader 选举；retention、指纹重索引与控制台会话都假设单进程运行。

@@ -68,11 +68,11 @@ spec:
 ---
 # -------------------------------------------------------------
 # 3. 生产公网 Ingress（仅暴露 /api/v1/ingest 与 /healthz）
-#    暴露面收敛（契约 R10.2 / R10.3）：/api/v1/traces 与全部读接口只走集群内 svc 或 tailnet，
+#    暴露面收敛（契约 R10.2 / R10.3）：全部读接口只走集群内 svc 或 tailnet，
 #    公网访问必须返回 404。新增公网路径前先过安全评审。
 #    【硬约束】管理路由不得加公网 Ingress：
 #      /api/v1/issues、/api/v1/issues/:id、/api/v1/issues/:id/events、/api/v1/projects、
-#      /api/v1/traces、/api/v1/traces/:id、/api/v1/auth/session 一律保持集群内 / tailnet 可达。
+#      /api/v1/auth/session 一律保持集群内 / tailnet 可达。
 #      开启 CONSOLE_TAILNET_TRUST 后，可信 tailnet 对端对这些读接口免 admin token
 #      （见 .dev-team/contract-tailnet-trust.md）；一旦挂到公网 Ingress，等于把「免 token 读」
 #      交给外网来源（Host 白名单只挡 DNS rebinding，不构成公网鉴权）。

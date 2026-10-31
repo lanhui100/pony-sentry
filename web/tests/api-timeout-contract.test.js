@@ -237,16 +237,16 @@ test('R5 归因语义：server 5xx 精确文案 + auth > timeout > server > netw
 
   // Act
   const serverOnly = loadFailureDetail({ issues: 'server' })
-  const authOverTimeout = loadFailureDetail({ traces: 'timeout', projects: 'auth' })
+  const authOverTimeout = loadFailureDetail({ issues: 'timeout', projects: 'auth' })
   const authOverServer = loadFailureDetail({ issues: 'server', projects: 'auth' })
-  const timeoutOverServer = loadFailureDetail({ issues: 'server', traces: 'timeout' })
+  const timeoutOverServer = loadFailureDetail({ issues: 'server', projects: 'timeout' })
   const serverOverNetwork = loadFailureDetail({ issues: 'server', projects: 'network' })
 
   // Assert
   assert.equal(serverOnly, '服务端错误：PonySentry 返回 5xx，请查看服务日志')
-  assert.match(authOverTimeout, /鉴权失败/, '{traces:timeout, projects:auth} 必须给出鉴权失败')
+  assert.match(authOverTimeout, /鉴权失败/, '{issues:timeout, projects:auth} 必须给出鉴权失败')
   assert.match(authOverServer, /鉴权失败/, '{issues:server, projects:auth} 必须给出鉴权失败')
-  assert.match(timeoutOverServer, /请求超时/, '{issues:server, traces:timeout} 必须给出请求超时')
+  assert.match(timeoutOverServer, /请求超时/, '{issues:server, projects:timeout} 必须给出请求超时')
   assert.match(serverOverNetwork, /服务端错误/, '{issues:server, projects:network} 必须给出服务端错误')
 })
 

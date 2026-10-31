@@ -2,8 +2,6 @@ use crate::session::{
     csrf_token_from_header, session_token_from_bearer, session_token_from_cookie, SessionOrigin,
     SessionStore,
 };
-use crate::trace_ingest::TraceIngestSwitch;
-use crate::trace_webhook::TraceNotifier;
 use crate::trust::{is_proxied, normalize_peer, TrustConfig, TrustDecision};
 use axum::{
     body::Body,
@@ -19,13 +17,13 @@ use axum::{
 use chrono::{DateTime, Utc};
 use pony_sentry_core::{
     models::{
-        EvalStatus, Event, IngestGovernanceQuery, IngestGovernanceTotals, IngestMetricOutcome,
+        Event, IngestGovernanceQuery, IngestGovernanceTotals, IngestMetricOutcome,
         Issue, IssueArchiveMode, IssueArchiveRequest, IssueEventsCursor, IssueEventsEnvelope,
         IssueEventsOrder, IssueEventsQuery, IssueListEnvelope, IssueListFiltersEcho, IssueStatsQuery,
-        IssueStatus, StatsBucket, TraceFilter, TraceOrder, TraceRecord,
+        IssueStatus, StatsBucket,
     },
     repository::{
-        IssueFilter, IssueRepository, NewEventRecord, RepositoryError, TraceRepository,
+        IssueFilter, IssueRepository, NewEventRecord, RepositoryError,
     },
 };
 use pony_sentry_ingest::{
@@ -35,14 +33,13 @@ use pony_sentry_ingest::{
     parse_timestamp, truncate_chars, validate_event_id, RawEvent, SanitizationPipeline,
     MESSAGE_MAX_CHARS,
 };
-use serde::de::Error as DeError;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
-    Arc, Mutex,
+    Arc,
 };
 use std::time::Duration;
 use tower_http::cors::{Any, CorsLayer};
@@ -59,117 +56,6 @@ const INTERNAL_ERROR_BODY: &str = "Internal error";
 
 /// 一级 `trace_id` 的留存上限：正常形态是 32hex，留 128 只为容纳其他 SDK 的关联 ID 写法。
 const TRACE_ID_MAX_CHARS: usize = 128;
-
-/// `L3A-E2`（契约 v1.6-2）：服务端保留载荷键——仅这三个由服务端注入；
-/// 客户端传入一律先剥离（深层嵌套同剥），其余未知键（含 `_sdk` 等）全部保留到 `_unmapped`。
-const RESERVED_PAYLOAD_KEYS: [&str; 3] = ["_redactions", "_warnings", "_unmapped"];
-/// `L3A-E2`：递归剥离保留键的深度上限（防恶意深嵌套栈溢出）。
-const RESERVED_KEY_STRIP_MAX_DEPTH: usize = 32;
-
-/// 递归剥离任意层级中的服务端保留键（`_redactions`/`_warnings`/`_unmapped`）。
-fn strip_reserved_payload_keys(value: &mut serde_json::Value, depth: usize) {
-    if depth > RESERVED_KEY_STRIP_MAX_DEPTH {
-        return;
-    }
-    match value {
-        serde_json::Value::Object(object) => {
-            for key in RESERVED_PAYLOAD_KEYS {
-                object.remove(key);
-            }
-            for (_, child) in object.iter_mut() {
-                strip_reserved_payload_keys(child, depth + 1);
-            }
-        }
-        serde_json::Value::Array(items) => {
-            for item in items.iter_mut() {
-                strip_reserved_payload_keys(item, depth + 1);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// `W-05`（契约 v1.5-2）：`reported_at_ms` 与服务器时间的允许偏差（超过即 400）。
-const REPORTED_AT_MAX_SKEW_MS: i64 = 24 * 60 * 60 * 1000;
-
-/// `F2`：指标 label 的最大字符数（`project` 截断，防无界基数）。
-const METRIC_LABEL_MAX_CHARS: usize = 64;
-/// `F2`：单个指标族的 series 上限，超出折叠进 `overflow`。
-const METRIC_SERIES_MAX: usize = 512;
-/// `F2`：series 溢出后的折叠 label。
-const METRIC_OVERFLOW_LABEL: &str = "overflow";
-/// `F2`：`turn_status` 受控集合（契约 v1.4-6）；集合外一律归 `other`。
-const CONTROLLED_TURN_STATUSES: [&str; 13] = [
-    "completed",
-    "succeeded",
-    "failed",
-    "error",
-    "cancelled",
-    "interrupted",
-    "timed_out",
-    "max_tokens",
-    "aborted",
-    "partial",
-    "running",
-    "unknown",
-    "other",
-];
-
-/// `F2`：指标 label 归一——按字符截断到 64，非 `[A-Za-z0-9_.:-]` 一律替换为 `_`。
-fn normalize_metric_label(value: &str) -> String {
-    let raw = value.trim();
-    let truncated: String = raw.chars().take(METRIC_LABEL_MAX_CHARS).collect();
-    let normalized: String = truncated
-        .chars()
-        .map(|ch| {
-            if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | ':' | '-') {
-                ch
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if normalized.is_empty() {
-        "unknown".to_string()
-    } else {
-        normalized
-    }
-}
-
-/// `F2`：`turn_status` label 收敛到受控集合（大小写不敏感），集合外 → `other`。
-fn normalize_turn_status_label(status: &str) -> String {
-    let lowered = status.trim().to_ascii_lowercase();
-    CONTROLLED_TURN_STATUSES
-        .iter()
-        .copied()
-        .find(|candidate| *candidate == lowered)
-        .unwrap_or("other")
-        .to_string()
-}
-
-/// `F2`：带 series 上限的计数累加——满额后折叠进 `overflow`，且全进程只告警一次。
-fn increment_capped<K: Ord + Clone>(
-    map: &mut BTreeMap<K, u64>,
-    key: K,
-    overflow_key: K,
-    warned: &std::sync::atomic::AtomicBool,
-) {
-    if let Some(counter) = map.get_mut(&key) {
-        *counter += 1;
-        return;
-    }
-    if map.len() >= METRIC_SERIES_MAX {
-        *map.entry(overflow_key).or_insert(0) += 1;
-        if !warned.swap(true, Ordering::Relaxed) {
-            warn!(
-                limit = METRIC_SERIES_MAX,
-                "trace metric series limit reached; folding further labels into `overflow`"
-            );
-        }
-        return;
-    }
-    map.insert(key, 1);
-}
 
 /// `F6`：请求体反序列化失败统一 `Bad request`（保留 413 的传输层语义）。
 fn json_rejection_response(rejection: JsonRejection) -> (StatusCode, String) {
@@ -190,31 +76,11 @@ fn internal_error<E: std::fmt::Display>(context: &'static str, err: E) -> (Statu
 }
 
 /// ingest 结果计数器（`/metrics` 的 `pony_sentry_ingest_requests_total` 数据源）。
-///
-/// `C7`：同一结构顺带承载 trace 维度四个新计数器（进程内、`/metrics` 单点读取，
-/// 与既有 issue 计数同寿命）。label 组合用 `BTreeMap` 累加，渲染时天然按 key 升序，
-/// 保证 `/metrics` 输出稳定可比对（无 HashMap 随机序）。
-/// `F2`：label 归一 + series 上限，`/metrics` 渲染持锁迭代（不整表 clone）。
 #[derive(Debug, Default)]
 pub struct IngestMetrics {
     created: AtomicU64,
     duplicate: AtomicU64,
     degraded_level: AtomicU64,
-    /// `pony_sentry_traces_total{project,turn_status}`：trace 上报成功计数。
-    traces_total: Mutex<BTreeMap<(String, String), u64>>,
-    /// `pony_sentry_trace_turns_total{status}`：入 turn 计数（按归一 status）。
-    turns_total: Mutex<BTreeMap<String, u64>>,
-    /// `pony_sentry_trace_status_conflicts_total`：`C4` status_conflict 命中的上报次数。
-    status_conflicts: AtomicU64,
-    /// `pony_sentry_trace_ingest_rejected_total{reason}`：trace 上报被拒计数。
-    ingest_rejected: Mutex<BTreeMap<String, u64>>,
-    /// `F2`：series 溢出告警「只告警一次」的闸门（跨 map 共享）。
-    series_overflow_warned: std::sync::atomic::AtomicBool,
-    /// `I-06`（契约 v1.5-8）：每次 ingest 累加持久化行 payload 的字节数。
-    ///
-    /// 合并丢失 / 文本截断两个计数由 core 进程级原子量持有（`trace_merge_lost_total()` /
-    /// `trace_truncated_total()`），`/metrics` 渲染时直接读取，避免双份计数漂移。
-    trace_payload_bytes_total: AtomicU64,
 }
 
 impl IngestMetrics {
@@ -228,134 +94,6 @@ impl IngestMetrics {
     fn record_degraded_level(&self) {
         self.degraded_level.fetch_add(1, Ordering::Relaxed);
     }
-    /// `C7`：一次成功 trace 上报（聚合行 + 本次入 turn 的状态分布）。
-    ///
-    /// `F2`：`project` 归一（截断 64 + 字符集替换）、`turn_status` 收敛到受控集合；
-    /// series 超上限折叠 `overflow`（只告警一次）。
-    fn record_trace_ingested(&self, project: &str, turn_status: &str, turn_statuses: &[String]) {
-        let project_label = normalize_metric_label(project);
-        let status_label = normalize_turn_status_label(turn_status);
-        if let Ok(mut map) = self.traces_total.lock() {
-            increment_capped(
-                &mut map,
-                (project_label, status_label),
-                (
-                    METRIC_OVERFLOW_LABEL.to_string(),
-                    METRIC_OVERFLOW_LABEL.to_string(),
-                ),
-                &self.series_overflow_warned,
-            );
-        }
-        if let Ok(mut map) = self.turns_total.lock() {
-            for status in turn_statuses {
-                increment_capped(
-                    &mut map,
-                    normalize_turn_status_label(status),
-                    METRIC_OVERFLOW_LABEL.to_string(),
-                    &self.series_overflow_warned,
-                );
-            }
-        }
-    }
-    /// `C7`：本次上报命中 `C4` status_conflict（成功状态 + 失败文案）记一次。
-    fn record_trace_status_conflict(&self) {
-        self.status_conflicts.fetch_add(1, Ordering::Relaxed);
-    }
-    /// `C7`：trace 上报被拒（`session_missing` / `invalid_params`）。
-    fn record_trace_ingest_rejected(&self, reason: &str) {
-        if let Ok(mut map) = self.ingest_rejected.lock() {
-            increment_capped(
-                &mut map,
-                normalize_metric_label(reason),
-                METRIC_OVERFLOW_LABEL.to_string(),
-                &self.series_overflow_warned,
-            );
-        }
-    }
-    /// `I-06`：一次 ingest 的持久化 payload 体积。
-    fn record_trace_payload_bytes(&self, payload_bytes: u64) {
-        self.trace_payload_bytes_total
-            .fetch_add(payload_bytes, Ordering::Relaxed);
-    }
-
-    /// `C7` + `F2`：直接把 trace 指标写入 Prometheus 文本（持锁迭代，不整表 clone）。
-    ///
-    /// 锁序固定为 traces → turns → rejected，三段之间不嵌套，故与写入侧不会死锁。
-    fn render_trace_metrics(&self, body: &mut String) {
-        body.push_str(
-            "# HELP pony_sentry_traces_total trace 上报成功计数（按 project 与 turn_status 维度；每次 ingest 成功 +1）\n\
-             # TYPE pony_sentry_traces_total counter\n",
-        );
-        if let Ok(map) = self.traces_total.lock() {
-            for ((project, turn_status), count) in map.iter() {
-                body.push_str(&format!(
-                    "pony_sentry_traces_total{{project=\"{}\",turn_status=\"{}\"}} {}\n",
-                    escape_label(project),
-                    escape_label(turn_status),
-                    count
-                ));
-            }
-        }
-        body.push_str(
-            "# HELP pony_sentry_trace_turns_total 上报 turn 计数（按归一 status 维度；每次 ingest 按 payload.turns 逐条累加）\n\
-             # TYPE pony_sentry_trace_turns_total counter\n",
-        );
-        if let Ok(map) = self.turns_total.lock() {
-            for (status, count) in map.iter() {
-                body.push_str(&format!(
-                    "pony_sentry_trace_turns_total{{status=\"{}\"}} {}\n",
-                    escape_label(status),
-                    count
-                ));
-            }
-        }
-        body.push_str(
-            "# HELP pony_sentry_trace_status_conflicts_total 「成功状态 + 失败文案」矛盾上报次数（C4 status_conflict）\n\
-             # TYPE pony_sentry_trace_status_conflicts_total counter\n",
-        );
-        body.push_str(&format!(
-            "pony_sentry_trace_status_conflicts_total {}\n",
-            self.status_conflicts.load(Ordering::Relaxed)
-        ));
-        body.push_str(
-            "# HELP pony_sentry_trace_ingest_rejected_total trace 上报被拒计数（按 reason 维度）\n\
-             # TYPE pony_sentry_trace_ingest_rejected_total counter\n",
-        );
-        if let Ok(map) = self.ingest_rejected.lock() {
-            for (reason, count) in map.iter() {
-                body.push_str(&format!(
-                    "pony_sentry_trace_ingest_rejected_total{{reason=\"{}\"}} {}\n",
-                    escape_label(reason),
-                    count
-                ));
-            }
-        }
-        // `I-06`（契约 v1.5-8）：payload 体积 / 截断 / 合并丢失三个计数器。
-        body.push_str(
-            "# HELP pony_sentry_trace_payload_bytes_total 上报体积（客户端内容序列化字节数，非存储体积；每次 ingest 累加）\n\
-             # TYPE pony_sentry_trace_payload_bytes_total counter\n",
-        );
-        body.push_str(&format!(
-            "pony_sentry_trace_payload_bytes_total {}\n",
-            self.trace_payload_bytes_total.load(Ordering::Relaxed)
-        ));
-        body.push_str(
-            "# HELP pony_sentry_trace_merge_lost_turns_total 合并期丢失的 turn 数（core 进程级计数）\n\
-             # TYPE pony_sentry_trace_merge_lost_turns_total counter\n",
-        );
-        body.push_str(&format!(
-            "pony_sentry_trace_merge_lost_turns_total {}\n",
-            pony_sentry_core::trace_v2::trace_merge_lost_total()
-        ));
-        body.push_str(
-            "# HELP pony_sentry_trace_truncated_total 截断字段数（tool_call 的 output/arguments_summary 超限；v1.6-4 按字段累计）\n\
-             # TYPE pony_sentry_trace_truncated_total counter\n",
-        );
-        body.push_str(&format!(
-            "pony_sentry_trace_truncated_total {}\n",
-            pony_sentry_core::trace_v2::trace_truncated_total()
-        ));
-    }
     pub fn snapshot(&self) -> (u64, u64, u64) {
         (
             self.created.load(Ordering::Relaxed),
@@ -368,7 +106,6 @@ impl IngestMetrics {
 #[derive(Clone)]
 pub struct AppState {
     pub repo: Arc<dyn IssueRepository>,
-    pub trace_repo: Option<Arc<dyn TraceRepository>>,
     pub client_token: Option<String>,
     /// 管理侧只读/PATCH 令牌（契约 R10）；未配置时回退 `client_token`，两者皆无则 fail-closed 503。
     pub admin_token: Option<String>,
@@ -376,8 +113,6 @@ pub struct AppState {
     /// `METRICS_TOKEN`（可选）：为空时 `/metrics` 保持免鉴权（探针/README 现状）；非空时要求
     /// `Authorization: Bearer <token>` 或 `x-metrics-token: <token>`，否则 401。
     pub metrics_token: Option<String>,
-    /// `M-03`（契约 v1.5-10）：失败态 trace 的可选异步 webhook 通知器。
-    pub notifier: Arc<TraceNotifier>,
     pub metrics: Arc<IngestMetrics>,
     /// 控制台服务端会话（HttpOnly Cookie / 短期 Bearer 令牌）。
     pub sessions: Arc<SessionStore>,
@@ -387,20 +122,13 @@ impl AppState {
     pub fn new(repo: Arc<dyn IssueRepository>) -> Self {
         Self {
             repo,
-            trace_repo: None,
             client_token: None,
             admin_token: None,
             webhook_url: None,
             metrics_token: None,
-            notifier: Arc::default(),
             metrics: Arc::new(IngestMetrics::default()),
             sessions: Arc::new(SessionStore::default()),
         }
-    }
-
-    pub fn with_trace_repo(mut self, trace_repo: Option<Arc<dyn TraceRepository>>) -> Self {
-        self.trace_repo = trace_repo;
-        self
     }
 
     /// 可选 `/metrics` 鉴权令牌（`METRICS_TOKEN`）。`None`/空串保持免鉴权。
@@ -409,13 +137,7 @@ impl AppState {
         self
     }
 
-    /// 可选失败态 trace webhook（`TRACE_WEBHOOK_URL`，契约 v1.5-10）。`None`/空串即关闭。
-    pub fn with_trace_webhook(mut self, url: Option<String>) -> Self {
-        self.notifier = Arc::new(TraceNotifier::new(url));
-        self
-    }
-
-    /// 写入端点（ingest / traces）的鉴权，沿用既有 CLIENT_TOKEN 语义（契约 R10.1 收窄版）：
+    /// 写入端点（ingest）的鉴权，沿用既有 CLIENT_TOKEN 语义（契约 R10.1 收窄版）：
     /// 未配置任何 token 时放行（集群内自举场景），配置后必须匹配 `client_token` 或 `admin_token`。
     fn check_write_auth(&self, headers: &HeaderMap) -> AuthOutcome {
         check_write_auth(
@@ -521,7 +243,7 @@ fn check_admin_auth(admin: Option<&str>, client: Option<&str>, headers: &HeaderM
     }
 }
 
-/// 写入侧（ingest / traces）鉴权规则：未配置任何令牌时沿用既有放行语义（契约 R10.1 收窄版），
+/// 写入侧（ingest）鉴权规则：未配置任何令牌时沿用既有放行语义（契约 R10.1 收窄版），
 /// 配置后必须匹配 `client` 或 `admin`。
 fn check_write_auth(client: Option<&str>, admin: Option<&str>, headers: &HeaderMap) -> AuthOutcome {
     // 写入端点的门控键是 CLIENT_TOKEN（契约 R10.1 收窄版）：未配置即放行历史行为；
@@ -680,148 +402,6 @@ pub struct UpdateIssueRequest {
     pub assigned_to: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-pub struct AgentTraceIngestRequest {
-    /// 会话/线程标识：优先采用 session_id，兼容 LangGraph / LangChain 的 thread_id
-    pub session_id: Option<String>,
-    #[serde(default)]
-    pub thread_id: Option<String>,
-    pub project: Option<String>,
-    pub run_id: Option<String>,
-    pub turn_id: Option<String>,
-    pub environment: Option<String>,
-    pub release: Option<String>,
-    pub eval_status: Option<EvalStatus>,
-    pub turns: Option<Vec<serde_json::Value>>,
-    pub tags: Option<std::collections::HashMap<String, String>>,
-    pub extra: Option<serde_json::Value>,
-    pub total_input_tokens: Option<i64>,
-    pub total_output_tokens: Option<i64>,
-    pub total_duration_ms: Option<i64>,
-    pub reported_at_ms: Option<u64>,
-    /// `I-01`（契约 v1.5-3）：未知顶层字段不再静默丢弃，归一后写入 `payload._unmapped`。
-    ///
-    /// 以 `_` 开头的键属服务端保留命名空间（`_unmapped`/`_warnings`/`_redactions`），
-    /// 客户端传入一律丢弃，避免伪造服务端派生字段。
-    #[serde(flatten)]
-    pub unknown: serde_json::Map<String, serde_json::Value>,
-}
-
-#[derive(Debug, Deserialize)]
-pub struct TraceQuery {
-    pub session_id: Option<String>,
-    pub eval_status: Option<String>,
-    pub environment: Option<String>,
-    pub release: Option<String>,
-    pub project: Option<String>,
-    /// `C5`：按 run_id 精确过滤。
-    pub run_id: Option<String>,
-    /// `C5`：按会话级终态摘要过滤（`traces.turn_status`）。
-    pub turn_status: Option<String>,
-    /// `C5`：`reported_at` 时间窗下限（含），RFC3339；非法值 → 400。
-    #[serde(default, deserialize_with = "deserialize_rfc3339_param")]
-    pub from: Option<DateTime<Utc>>,
-    /// `C5`：`reported_at` 时间窗上限（含），RFC3339；非法值 → 400。
-    #[serde(default, deserialize_with = "deserialize_rfc3339_param")]
-    pub to: Option<DateTime<Utc>>,
-    /// `C5`：非数字 → 400（不静默丢弃）；负值在 handler 里 → 400；其余 clamp 到 `[1,100]`。
-    #[serde(default, deserialize_with = "deserialize_strict_i64_param")]
-    pub limit: Option<i64>,
-    /// `C5`：非数字 → 400；负值 → 400。
-    #[serde(default, deserialize_with = "deserialize_strict_i64_param")]
-    pub offset: Option<i64>,
-    /// `W-05` 后半（契约 v1.5-2）：`created_at` 可切换到按入库时间倒序；缺省 `reported_at`。
-    pub order: Option<String>,
-    /// `I-04`（契约 v1.5-7）：`summary` 时响应不含 `payload`；缺省返回完整记录。
-    pub fields: Option<String>,
-}
-
-/// `C5`：严格整数解析——空串视作缺省，非整数字面量返回反序列化错误（axum 统一 400），
-/// 绝不回显 DB 原文（错误文本由本函数生成）。
-fn deserialize_strict_i64_param<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let raw = Option::<String>::deserialize(deserializer)?;
-    let trimmed = raw.unwrap_or_default();
-    let trimmed = trimmed.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    trimmed
-        .parse::<i64>()
-        .map(Some)
-        .map_err(|_| D::Error::custom("Bad request: integer query parameter expected"))
-}
-
-/// `C5`：RFC3339 严格时间解析——非法值 → 400，错误文本不含任何数据库信息。
-fn deserialize_rfc3339_param<'de, D>(deserializer: D) -> Result<Option<DateTime<Utc>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let raw = Option::<String>::deserialize(deserializer)?;
-    let trimmed = raw.unwrap_or_default();
-    let trimmed = trimmed.trim();
-    if trimmed.is_empty() {
-        return Ok(None);
-    }
-    DateTime::parse_from_rfc3339(trimmed)
-        .map(|value| Some(value.with_timezone(&Utc)))
-        .map_err(|_| D::Error::custom("Bad request: RFC3339 timestamp expected"))
-}
-
-/// `I-04`（契约 v1.5-7）：`?fields=summary` 的列表投影——除 `payload` 外与完整记录同构，
-/// 便于控制台列表页在万行级场景下省掉正文传输。
-#[derive(Debug, Serialize)]
-pub struct TraceSummary {
-    pub id: String,
-    pub session_id: String,
-    pub run_id: Option<String>,
-    pub turn_id: Option<String>,
-    pub environment: String,
-    pub release: String,
-    pub project: Option<String>,
-    pub eval_status: EvalStatus,
-    pub turn_status: String,
-    pub turns_count: i64,
-    // `L3B-E6`（契约 v1.6-10）：summary 投影**不含** `note`（评审备注只走详情/PATCH 回显）。
-    pub total_input_tokens: Option<i64>,
-    pub total_output_tokens: Option<i64>,
-    pub total_duration_ms: Option<i64>,
-    pub reported_at: DateTime<Utc>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
-}
-
-impl From<TraceRecord> for TraceSummary {
-    fn from(record: TraceRecord) -> Self {
-        Self {
-            id: record.id,
-            session_id: record.session_id,
-            run_id: record.run_id,
-            turn_id: record.turn_id,
-            environment: record.environment,
-            release: record.release,
-            project: record.project,
-            eval_status: record.eval_status,
-            turn_status: record.turn_status,
-            turns_count: record.turns_count,
-            total_input_tokens: record.total_input_tokens,
-            total_output_tokens: record.total_output_tokens,
-            total_duration_ms: record.total_duration_ms,
-            reported_at: record.reported_at,
-            created_at: record.created_at,
-            updated_at: record.updated_at,
-        }
-    }
-}
-
-#[derive(Debug, Deserialize)]
-pub struct UpdateTraceRequest {
-    pub eval_status: EvalStatus,
-    pub note: Option<String>,
-}
-
 #[derive(Debug, Deserialize)]
 struct CreateSessionRequest {
     token: String,
@@ -833,26 +413,11 @@ pub fn create_app_with_state(state: AppState) -> Router {
     create_app_with_trust(state, TrustConfig::from_env())
 }
 
-/// 构建应用并显式注入 tailnet 信任配置（开关取进程环境）。
-///
-/// 保留本入口是为了不打破既有调用方（`main.rs` 之外的进程内测试）；tracing 接收开关
-/// 由 [`create_app_with_options`] 显式注入，未注入时按 [`TraceIngestSwitch::from_env`] 取值。
-pub fn create_app_with_trust(state: AppState, trust: TrustConfig) -> Router {
-    create_app_with_options(state, trust, TraceIngestSwitch::from_env())
-}
-
-/// 构建应用并显式注入 tailnet 信任配置 + tracing 接收开关（`main.rs` 使用，故两个
-/// `from_env` 的启动日志各只打一次）。
+/// 构建应用并显式注入 tailnet 信任配置（`main.rs` 与进程内测试共用；env 由调用方决定）。
 ///
 /// `trust` 经 `Extension` 层下发：`admin_auth_middleware` 与 `handle_get_session` 各取一份
-/// `Arc<TrustConfig>`。`trace_ingest` 以 **state 形式**注入 4 个 trace 路由的门口中间件：
-/// 关闭时在处理器之前返回 `410 Gone`（不写库、不递增指标）。两者都不往 `AppState` 增字段，
-/// 是因为进程内既有测试以结构体字面量构造它。
-pub fn create_app_with_options(
-    state: AppState,
-    trust: TrustConfig,
-    trace_ingest: TraceIngestSwitch,
-) -> Router {
+/// `Arc<TrustConfig>`。不往 `AppState` 增字段，是因为进程内既有测试以结构体字面量构造它。
+pub fn create_app_with_trust(state: AppState, trust: TrustConfig) -> Router {
     let trust = Arc::new(trust);
 
     // 1. Ingest 专用 CORS：仅开放 POST，收敛跨域能力
@@ -870,13 +435,6 @@ pub fn create_app_with_options(
     // 2. 遥测上报路由 (强制挂载 2MB 请求体硬限制与专有 CORS)
     let ingest_routes = Router::new()
         .route("/api/v1/ingest", post(handle_ingest))
-        .route(
-            "/api/v1/traces",
-            post(handle_ingest_trace).layer(middleware::from_fn_with_state(
-                trace_ingest,
-                trace_ingest_gate,
-            )),
-        )
         .layer(DefaultBodyLimit::max(2 * 1024 * 1024))
         .layer(ingest_cors);
 
@@ -918,25 +476,6 @@ pub fn create_app_with_options(
             admin_auth_middleware,
         ));
 
-    // 4b. trace 管理路由独立成组：**停收门在最外层**（先于 admin 鉴权），
-    //     故关闭时无论是否携带凭证一律 410 —— 这是「入口已关闭」对调用方的确定答复，
-    //     而不是 401 让人误以为补个 token 就能继续上报。
-    let trace_admin_routes = Router::new()
-        .route("/api/v1/traces", get(handle_list_traces))
-        .route("/api/v1/traces/:id", get(handle_get_trace))
-        .route(
-            "/api/v1/traces/:id",
-            patch(handle_update_trace).layer(DefaultBodyLimit::max(64 * 1024)),
-        )
-        .route_layer(middleware::from_fn_with_state(
-            state.clone(),
-            admin_auth_middleware,
-        ))
-        .route_layer(middleware::from_fn_with_state(
-            trace_ingest,
-            trace_ingest_gate,
-        ));
-
     let html_content = include_str!("../../../web/dist/index.html");
 
     Router::new()
@@ -949,7 +488,6 @@ pub fn create_app_with_options(
         .merge(ingest_routes)
         .merge(auth_routes)
         .merge(admin_routes)
-        .merge(trace_admin_routes)
         // 信任配置：Extension 层置于所有路由之外，鉴权中间件与处理器均可读取。
         .layer(Extension(trust))
         .layer(TimeoutLayer::new(Duration::from_secs(10)))
@@ -1009,31 +547,6 @@ impl TrustContext {
             "tailnet 可信对端放行只读请求"
         );
     }
-}
-
-/// tracing 停收门：只挂在 4 个 trace 路由上（`POST/GET/PATCH /api/v1/traces`、
-/// `GET /api/v1/traces/:id`）。
-///
-/// 关闭时在**处理器之前**返回 `410 Gone` + 固定响应体：处理器与鉴权后的业务分支都不执行
-/// ⇒ 不写库、不递增 `pony_sentry_trace_*` 指标、不触发 webhook。开启时原样放行（`next.run`），
-/// 不改变任何既有语义。
-///
-/// 为什么用中间件而不是在 4 个处理器里各加一个 if：一处接线即覆盖全部方法，且「不写库」
-/// 由「处理器根本不执行」从结构上保证，不依赖每个处理器的自觉。
-async fn trace_ingest_gate(
-    State(switch): State<TraceIngestSwitch>,
-    request: Request<Body>,
-    next: Next,
-) -> Response {
-    if switch.enabled() {
-        return next.run(request).await;
-    }
-    info!(
-        method = %request.method(),
-        path = request.uri().path(),
-        "tracing 已停收：返回 410（处理器未执行，不写库、不计数）"
-    );
-    TraceIngestSwitch::disabled_response()
 }
 
 /// 管理侧鉴权中间件：读接口与 PATCH 一律先过 token 校验（契约 R10 / R10.1）；
@@ -1330,9 +843,6 @@ async fn handle_metrics(
         "pony_sentry_ingest_level_degraded_total {degraded_level}\n"
     ));
 
-    // `C7` + `F2`：trace 维度四个计数器（仅新增；label 已归一、series 有上限，
-    // 渲染持锁迭代、不整表 clone）。
-    state.metrics.render_trace_metrics(&mut body);
 
     Ok((
         StatusCode::OK,
@@ -2139,15 +1649,6 @@ async fn handle_list_projects(
         .await
         .map_err(|err| internal_error("list_projects", err))?;
 
-    // 聚合 trace 维度的 project（issue 之外的 Agent trace 项目也能进筛选下拉）
-    if let Some(trace_repo) = &state.trace_repo {
-        let trace_projects = trace_repo
-            .list_projects()
-            .await
-            .map_err(|err| internal_error("trace_list_projects", err))?;
-        projects.extend(trace_projects);
-    }
-
     projects.sort();
     projects.dedup();
 
@@ -2495,424 +1996,6 @@ async fn handle_get_ingest_stats(
         .await
         .map_err(|err| internal_error("ingest_governance_stats", err).into_response())?;
     Ok(Json(stats).into_response())
-}
-
-async fn handle_ingest_trace(
-    State(state): State<AppState>,
-    headers: HeaderMap,
-    payload: Result<Json<AgentTraceIngestRequest>, JsonRejection>,
-) -> Result<impl IntoResponse, (StatusCode, String)> {
-    if state.check_write_auth(&headers) == AuthOutcome::Unauthorized {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            "Invalid or missing client token".into(),
-        ));
-    }
-
-    // `C5`：请求体不合法统一 400 `Bad request`（不回显 serde/DB 原文）；
-    // 仅请求体超限保留 413（传输层限制，非上报语义错误）。
-    let Json(payload) = payload.map_err(|rejection| {
-        let response = json_rejection_response(rejection);
-        if response.0 == StatusCode::BAD_REQUEST {
-            state.metrics.record_trace_ingest_rejected("invalid_params");
-        }
-        response
-    })?;
-
-    let trace_repo = state.trace_repo.as_ref().ok_or_else(|| {
-        (
-            StatusCode::NOT_IMPLEMENTED,
-            "Trace repository not configured".into(),
-        )
-    })?;
-
-    let now = chrono::Utc::now();
-
-    // `W-05`（契约 v1.5-2）：`reported_at_ms` 与服务器时间偏差超过 24h → 400（防时钟错标污染时间线）。
-    if let Some(ms) = payload.reported_at_ms {
-        let skew = ms as i128 - now.timestamp_millis() as i128;
-        if skew.abs() > REPORTED_AT_MAX_SKEW_MS as i128 {
-            state.metrics.record_trace_ingest_rejected("invalid_params");
-            return Err((
-                StatusCode::BAD_REQUEST,
-                "Bad request: reported_at out of range".to_string(),
-            ));
-        }
-    }
-
-    let reported_at = payload
-        .reported_at_ms
-        .and_then(|ms| chrono::DateTime::from_timestamp_millis(ms as i64))
-        .unwrap_or(now);
-
-    let mut raw_payload = serde_json::to_value(&payload).unwrap_or_else(|_| serde_json::json!({}));
-    let ingest_bytes = serde_json::to_vec(&raw_payload)
-        .map(|bytes| bytes.len() as u64)
-        .unwrap_or(0);
-
-    // `I-01`（v1.5-3）+ `L3A-E2`（v1.6-2）：`#[serde(flatten)]` 把未知顶层字段平铺回顶层，这里摘出来
-    // 改注入 `payload._unmapped`。策略：
-    // - **除三个服务端保留名外，所有未知键（含 `_sdk` 等 `_` 前缀）一律保留**；
-    // - 保留名若被客户端传入 → 丢弃（随后由服务端注入真实值，防伪造服务端派生事实）；
-    // - 任意深层的保留名同样剥离（递归，深度上限 32）；
-    // - `_unmapped` 注入发生在脱敏之前，故其中的敏感值同样被扫。
-    if let Some(object) = raw_payload.as_object_mut() {
-        for key in payload.unknown.keys() {
-            object.remove(key);
-        }
-    }
-    let mut unmapped = serde_json::Map::new();
-    for (key, value) in payload.unknown.iter() {
-        if RESERVED_PAYLOAD_KEYS.contains(&key.as_str()) {
-            continue; // 保留名：丢弃客户端伪造值，等统一注入
-        }
-        let mut owned = value.clone();
-        strip_reserved_payload_keys(&mut owned, 0);
-        unmapped.insert(key.clone(), owned);
-    }
-    // 已知字段/深层嵌套里的保留名同样剥离（客户端不能借 turns/extra 等通道伪造服务端派生键）。
-    strip_reserved_payload_keys(&mut raw_payload, 0);
-    if !unmapped.is_empty() {
-        if let Some(object) = raw_payload.as_object_mut() {
-            object.insert("_unmapped".to_string(), serde_json::Value::Object(unmapped));
-        }
-    }
-
-    // 服务端二次脱敏（`M-04` / 契约 v1.5-5）：客户端 SDK 已脱敏一次，入库前按同一管道再扫一遍，
-    // 防止绕过客户端的敏感字段（token/secret/password 等）落库；同时取回命中计数。
-    // 顺序遵循 v1.6-4：**先脱敏、后截断**（先截断会把跨边界的密钥切成不匹配的碎片而漏扫）。
-    let (mut sanitized_payload, redactions) =
-        SanitizationPipeline::sanitize_trace_value(&raw_payload);
-    if let Some(object) = sanitized_payload.as_object_mut() {
-        object.insert(
-            "_redactions".to_string(),
-            json!({"secrets": redactions.secrets, "paths": redactions.paths}),
-        );
-    }
-
-    // `I-02`（契约 v1.5-4）：`turns[]` 归一——非对象丢弃、status 非字符串→unknown、
-    // tool_calls 非数组忽略、超长 tool 文本截断；warnings 回写 `payload._warnings`（不拒整条请求）。
-    let turn_warnings =
-        pony_sentry_core::trace_v2::normalize_incoming_turns(&mut sanitized_payload);
-    if !turn_warnings.is_empty() {
-        if let Some(object) = sanitized_payload.as_object_mut() {
-            object.insert(
-                "_warnings".to_string(),
-                serde_json::Value::Array(turn_warnings),
-            );
-        }
-    }
-
-    // `C5`：`session_id` 优先，缺失/空白时回退 `thread_id`；两者皆空 → 400（纯文本，不含 DB 信息）。
-    let session_id = match (
-        payload.session_id.as_deref().map(str::trim),
-        payload.thread_id.as_deref().map(str::trim),
-    ) {
-        (Some(value), _) if !value.is_empty() => value.to_string(),
-        (_, Some(value)) if !value.is_empty() => value.to_string(),
-        _ => {
-            state
-                .metrics
-                .record_trace_ingest_rejected("session_missing");
-            return Err((
-                StatusCode::BAD_REQUEST,
-                "Missing session_id or thread_id".to_string(),
-            ));
-        }
-    };
-
-    // `C7`：本次上报的 turn 状态分布 + `C4` status_conflict 探测（取归一后的 turns，只读）。
-    let incoming_turns: Vec<serde_json::Value> = sanitized_payload
-        .get("turns")
-        .and_then(serde_json::Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let turn_statuses: Vec<String> = incoming_turns
-        .iter()
-        .map(pony_sentry_core::trace_v2::turn_status_of)
-        .collect();
-    let status_conflict = incoming_turns.iter().any(|turn| {
-        let mut probe = turn.clone();
-        pony_sentry_core::trace_v2::annotate_turn(&mut probe)
-            .is_some_and(|diagnostics| diagnostics.status_conflict)
-    });
-
-    let trace = TraceRecord {
-        id: Uuid::new_v4().to_string(),
-        session_id,
-        run_id: payload.run_id,
-        turn_id: payload.turn_id,
-        environment: payload.environment.unwrap_or_else(|| "default".to_string()),
-        release: payload.release.unwrap_or_else(|| "unknown".to_string()),
-        project: payload.project,
-        // `F10`（契约 v1.4-5）：忽略客户端 `eval_status`，一律 `unreviewed`；评审只能走 admin PATCH。
-        eval_status: EvalStatus::Unreviewed,
-        payload: sanitized_payload,
-        total_input_tokens: payload.total_input_tokens,
-        total_output_tokens: payload.total_output_tokens,
-        total_duration_ms: payload.total_duration_ms,
-        // `C1.2`：聚合列由 core 依据 turns 重算，入参占位为默认值；`note` 由 PATCH 写入。
-        turn_status: "unknown".to_string(),
-        turns_count: 0,
-        note: None,
-        reported_at,
-        created_at: now,
-        updated_at: now,
-    };
-
-    // `C5`：返回 core 同事务回查的库内持久化行（响应 id 可直接 GET，响应 total_* 与库一致）。
-    let saved = trace_repo.record_trace(trace).await.map_err(|err| {
-        error!(error = %err, "trace ingest failed");
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            INTERNAL_ERROR_BODY.to_string(),
-        )
-    })?;
-
-    state.metrics.record_trace_ingested(
-        saved.project.as_deref().unwrap_or("unknown"),
-        &saved.turn_status,
-        &turn_statuses,
-    );
-    if status_conflict {
-        state.metrics.record_trace_status_conflict();
-    }
-
-    // `I-06`（契约 v1.6-12）：payload_bytes 计**本次上报体积**（客户端请求序列化字节），
-    // 与 HELP「上报体积（非存储体积）」一致；合并丢失/截断读 core 进程级计数。
-    state.metrics.record_trace_payload_bytes(ingest_bytes);
-
-    // `M-03`（契约 v1.5-10）：失败态 turn 触发可选异步 webhook（去重键 project|tool_name|turn_status）。
-    if state.notifier.should_notify(&saved.turn_status) {
-        let project = saved.project.as_deref().unwrap_or("unknown");
-        let tool_name = first_tool_name(&saved.payload).unwrap_or_else(|| "unknown".to_string());
-        // `E4`（v1.6-9）：去重键各分量由 notifier 侧归一（截断 64 + 非 `[A-Za-z0-9_.:-]`→`_`）。
-        let dedupe_key = TraceNotifier::dedupe_key(project, &tool_name, &saved.turn_status);
-        state.notifier.notify(
-            dedupe_key,
-            json!({
-                "event": "trace_failure",
-                "trace_id": saved.id,
-                "session_id": saved.session_id,
-                "run_id": saved.run_id,
-                "project": saved.project,
-                "environment": saved.environment,
-                "release": saved.release,
-                "turn_status": saved.turn_status,
-                "turns_count": saved.turns_count,
-                "tool_name": tool_name,
-                "reported_at": saved.reported_at.to_rfc3339(),
-            }),
-        );
-    }
-
-    Ok((StatusCode::CREATED, Json(saved)))
-}
-
-/// `M-03`：取 payload 中首个 tool_call 的 `tool_name`（去重键的一部分）。
-fn first_tool_name(payload: &serde_json::Value) -> Option<String> {
-    payload
-        .get("turns")
-        .and_then(serde_json::Value::as_array)?
-        .iter()
-        .find_map(|turn| {
-            turn.get("tool_calls")
-                .and_then(serde_json::Value::as_array)?
-                .iter()
-                .find_map(|call| {
-                    call.get("tool_name")
-                        .and_then(serde_json::Value::as_str)
-                        .map(str::to_string)
-                })
-        })
-}
-
-async fn handle_list_traces(
-    State(state): State<AppState>,
-    Query(query): Query<TraceQuery>,
-) -> Result<impl IntoResponse, (StatusCode, String)> {
-    let trace_repo = state.trace_repo.as_ref().ok_or_else(|| {
-        (
-            StatusCode::NOT_IMPLEMENTED,
-            "Trace repository not configured".into(),
-        )
-    })?;
-
-    let eval_status = match query.eval_status {
-        Some(s) => Some(s.parse::<EvalStatus>().map_err(|_| {
-            (
-                StatusCode::BAD_REQUEST,
-                "Bad request: invalid `eval_status` parameter".to_string(),
-            )
-        })?),
-        None => None,
-    };
-
-    // `C5` / `C9.4`：负值与非数字一律 400（不得静默降级）；上限 100 由 clamp 保证。
-    let limit = match query.limit {
-        Some(value) if value < 0 => {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                "Bad request: `limit` must not be negative".to_string(),
-            ));
-        }
-        Some(value) => Some(value.clamp(1, 100)),
-        None => None,
-    };
-    let offset = match query.offset {
-        Some(value) if value < 0 => {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                "Bad request: `offset` must not be negative".to_string(),
-            ));
-        }
-        other => other,
-    };
-
-    // `W-05` 后半（契约 v1.5-2）：排序维度白名单，非法值 → 400。
-    let order_by = match query
-        .order
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        None | Some("reported_at") => None, // 契约默认 = ReportedAt
-        Some("created_at") => Some(TraceOrder::CreatedAt),
-        Some(_) => {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                "Bad request: invalid `order` parameter".to_string(),
-            ));
-        }
-    };
-
-    // `I-04`（契约 v1.5-7）：投影白名单，非法值 → 400。
-    let summary_only = match query
-        .fields
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        None | Some("full") => false,
-        Some("summary") => true,
-        Some(_) => {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                "Bad request: invalid `fields` parameter".to_string(),
-            ));
-        }
-    };
-
-    let filter = TraceFilter {
-        session_id: query.session_id,
-        eval_status,
-        environment: query.environment,
-        release: query.release,
-        project: query.project,
-        run_id: query.run_id,
-        turn_status: query.turn_status,
-        from: query.from,
-        to: query.to,
-        order_by,
-        limit,
-        offset,
-    };
-
-    // `I-04`：`X-Total-Count` 必须与过滤条件一致（不随 limit/offset 变化）。
-    let total = trace_repo
-        .count_traces(filter.clone())
-        .await
-        .map_err(|err| {
-            error!(error = %err, "trace count failed");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                INTERNAL_ERROR_BODY.to_string(),
-            )
-        })?;
-
-    let traces = trace_repo.list_traces(filter).await.map_err(|err| {
-        error!(error = %err, "trace list failed");
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            INTERNAL_ERROR_BODY.to_string(),
-        )
-    })?;
-
-    let mut headers = HeaderMap::new();
-    headers.insert(
-        header::HeaderName::from_static("x-total-count"),
-        HeaderValue::from_str(&total.to_string()).unwrap_or_else(|_| HeaderValue::from_static("0")),
-    );
-
-    if summary_only {
-        let summaries: Vec<TraceSummary> = traces.into_iter().map(TraceSummary::from).collect();
-        return Ok((StatusCode::OK, headers, Json(summaries)).into_response());
-    }
-    Ok((StatusCode::OK, headers, Json(traces)).into_response())
-}
-
-async fn handle_get_trace(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> Result<impl IntoResponse, (StatusCode, String)> {
-    let trace_repo = state.trace_repo.as_ref().ok_or_else(|| {
-        (
-            StatusCode::NOT_IMPLEMENTED,
-            "Trace repository not configured".into(),
-        )
-    })?;
-
-    let trace = trace_repo.get_trace(&id).await.map_err(|err| match err {
-        pony_sentry_core::RepositoryError::TraceNotFound(_)
-        | pony_sentry_core::RepositoryError::NotFound(_) => {
-            (StatusCode::NOT_FOUND, "Trace not found".into())
-        }
-        other => {
-            error!(error = %other, "trace get failed");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                INTERNAL_ERROR_BODY.to_string(),
-            )
-        }
-    })?;
-
-    Ok(Json(trace))
-}
-
-async fn handle_update_trace(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    payload: Result<Json<UpdateTraceRequest>, JsonRejection>,
-) -> Result<impl IntoResponse, (StatusCode, String)> {
-    // `F6`：PATCH 非法体统一 400 `Bad request`（不回显 serde 内部结构与合法枚举值）。
-    let Json(body) = payload.map_err(json_rejection_response)?;
-
-    let trace_repo = state.trace_repo.as_ref().ok_or_else(|| {
-        (
-            StatusCode::NOT_IMPLEMENTED,
-            "Trace repository not configured".into(),
-        )
-    })?;
-
-    // `C1.2` / `C9.7`：`note` 必须落库（`update_trace_review`，None 时保留库内旧值）。
-    let updated = trace_repo
-        .update_trace_review(&id, body.eval_status, body.note.as_deref())
-        .await
-        .map_err(|err| match err {
-            pony_sentry_core::RepositoryError::TraceNotFound(_)
-            | pony_sentry_core::RepositoryError::NotFound(_) => {
-                (StatusCode::NOT_FOUND, "Trace not found".into())
-            }
-            other => {
-                error!(error = %other, "trace review update failed");
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    INTERNAL_ERROR_BODY.to_string(),
-                )
-            }
-        })?;
-
-    Ok(Json(updated))
 }
 
 #[cfg(test)]

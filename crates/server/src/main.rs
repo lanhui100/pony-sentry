@@ -1,11 +1,9 @@
 use chrono::Utc;
 use pony_sentry_core::{
     create_pool, models::IssueStatus, IssueRepository, PgIssueRepository, SqliteIssueRepository,
-    TraceRepository,
 };
 use pony_sentry_server::{
-    create_app_with_options, session::SessionStore, trace_ingest::TraceIngestSwitch,
-    trust::TrustConfig, AppState,
+    create_app_with_trust, session::SessionStore, trust::TrustConfig, AppState,
 };
 use sqlx::postgres::PgPoolOptions;
 use std::net::SocketAddr;
@@ -17,7 +15,6 @@ use tracing::{info, warn};
 #[derive(Debug, Clone, Copy)]
 struct RetentionConfig {
     events_days: i64,
-    traces_days: i64,
     dry_run: bool,
 }
 
@@ -45,7 +42,6 @@ fn retention_config() -> Option<RetentionConfig> {
     }
     Some(RetentionConfig {
         events_days: env_i64("RETENTION_DAYS_EVENTS", 180),
-        traces_days: env_i64("RETENTION_DAYS_TRACES", 90),
         dry_run: std::env::var("RETENTION_DRY_RUN").as_deref() == Ok("1"),
     })
 }
@@ -75,63 +71,26 @@ async fn purge_events(repo: &Arc<dyn IssueRepository>, cutoff: chrono::DateTime<
     total
 }
 
-async fn purge_traces(trace_repo: &Arc<dyn TraceRepository>, cutoff: chrono::DateTime<Utc>) -> u64 {
-    let mut total = 0u64;
-    loop {
-        match tokio::time::timeout(
-            RETENTION_OP_TIMEOUT,
-            trace_repo.delete_traces_older_than(cutoff, RETENTION_BATCH_ROWS),
-        )
-        .await
-        {
-            Ok(Ok(0)) => break,
-            Ok(Ok(deleted)) => total += deleted,
-            Ok(Err(err)) => {
-                warn!(error = %err, "retention.traces 删除失败，本轮中止");
-                break;
-            }
-            Err(_) => {
-                warn!("retention.traces 删除超时，本轮中止");
-                break;
-            }
-        }
-    }
-    total
-}
-
 /// 内置 retention 每日任务（契约 R11.1）。
-fn spawn_retention(
-    repo: Arc<dyn IssueRepository>,
-    trace_repo: Option<Arc<dyn TraceRepository>>,
-    config: RetentionConfig,
-) {
+fn spawn_retention(repo: Arc<dyn IssueRepository>, config: RetentionConfig) {
     tokio::spawn(async move {
         tokio::time::sleep(RETENTION_INITIAL_DELAY).await;
         loop {
             let events_cutoff = Utc::now() - chrono::Duration::days(config.events_days);
-            let traces_cutoff = Utc::now() - chrono::Duration::days(config.traces_days);
             if config.dry_run {
                 // 干跑：只输出计划（用于验收与首次上线观察），不执行删除。
                 info!(
                     dry_run = true,
                     events_older_than_days = config.events_days,
-                    traces_older_than_days = config.traces_days,
                     events_cutoff = %events_cutoff,
-                    traces_cutoff = %traces_cutoff,
                     batch_rows = RETENTION_BATCH_ROWS,
                     "retention 干跑：跳过删除"
                 );
             } else {
                 let events_deleted = purge_events(&repo, events_cutoff).await;
-                let traces_deleted = match trace_repo.as_ref() {
-                    Some(tracer) => purge_traces(tracer, traces_cutoff).await,
-                    None => 0,
-                };
                 info!(
                     events_deleted,
-                    traces_deleted,
                     events_older_than_days = config.events_days,
-                    traces_older_than_days = config.traces_days,
                     "retention 完成"
                 );
             }
@@ -304,7 +263,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let db_url =
         std::env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite:ponysentry.db?mode=rwc".into());
-    let (repo, trace_repo): (Arc<dyn IssueRepository>, Option<Arc<dyn TraceRepository>>) =
+    let repo: Arc<dyn IssueRepository> =
         if db_url.starts_with("postgres://") || db_url.starts_with("postgresql://") {
             info!("Connecting to PostgreSQL database...");
             let pool = PgPoolOptions::new()
@@ -316,18 +275,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let pg_repo = PgIssueRepository::new(pool);
             pg_repo.migrate().await?;
             let shared = Arc::new(pg_repo);
-            let repo: Arc<dyn IssueRepository> = shared.clone();
-            let trace_repo: Arc<dyn TraceRepository> = shared;
-            (repo, Some(trace_repo))
+            let repo: Arc<dyn IssueRepository> = shared;
+            repo
         } else {
             info!("Connecting to SQLite database (default)...");
             let pool = create_pool(&db_url).await?;
             let sqlite_repo = SqliteIssueRepository::new(pool);
             sqlite_repo.migrate().await?;
             let shared = Arc::new(sqlite_repo);
-            let repo: Arc<dyn IssueRepository> = shared.clone();
-            let trace_repo: Arc<dyn TraceRepository> = shared;
-            (repo, Some(trace_repo))
+            let repo: Arc<dyn IssueRepository> = shared;
+            repo
         };
 
     // 可选客户端上报鉴权 Token：若配置了 CLIENT_TOKEN，则强制校验请求头
@@ -337,10 +294,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let webhook_url = std::env::var("WEBHOOK_URL").ok().filter(|t| !t.is_empty());
     // 可选 `/metrics` 鉴权令牌（L3B-F11）：未配置时保持免鉴权（探针/README 现状）。
     let metrics_token = std::env::var("METRICS_TOKEN")
-        .ok()
-        .filter(|t| !t.is_empty());
-    // 可选失败态 trace webhook（M-03 / 契约 v1.5-10）：未配置时零副作用。
-    let trace_webhook_url = std::env::var("TRACE_WEBHOOK_URL")
         .ok()
         .filter(|t| !t.is_empty());
     if admin_token.is_none() && client_token.is_none() {
@@ -373,16 +326,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    // 内置 retention：每日分批清理 events / traces 过期行（issues 聚合永久保留）。
+    // 内置 retention：每日分批清理 events 过期行（issues 聚合永久保留）。
     match retention_config() {
         Some(config) => {
             info!(
                 events_days = config.events_days,
-                traces_days = config.traces_days,
                 dry_run = config.dry_run,
                 "retention 任务已启用"
             );
-            spawn_retention(repo.clone(), trace_repo.clone(), config);
+            spawn_retention(repo.clone(), config);
         }
         None => info!("retention 任务已通过 RETENTION_DISABLED=1 关闭"),
     }
@@ -414,12 +366,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let state = AppState {
         repo,
-        trace_repo,
         client_token,
         admin_token,
         webhook_url,
         metrics_token,
-        notifier: std::sync::Arc::new(pony_sentry_server::TraceNotifier::new(trace_webhook_url)),
         metrics: Arc::default(),
         sessions: Arc::new(SessionStore::new(
             Duration::from_secs(session_ttl_secs),
@@ -432,10 +382,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         trust_enabled = trust.enabled,
         "tailnet 信任判定已接入管理读路由与会话自动签发（变更请求仍需会话 Cookie + CSRF）"
     );
-    // tracing 接收开关（`PONY_TRACE_INGEST_ENABLED`，默认开启）：停收时 4 个 trace 路由
-    // 返回 410，Issue 采集 / 探针 / 指标语义不变。启动日志在本函数内只打一次。
-    let trace_ingest = TraceIngestSwitch::from_env();
-    let app = create_app_with_options(state, trust, trace_ingest);
+    let app = create_app_with_trust(state, trust);
 
     let port: u16 = std::env::var("PORT")
         .ok()

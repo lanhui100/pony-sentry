@@ -1,8 +1,7 @@
 use crate::models::{
-    EvalStatus, Event, IngestGovernanceQuery, IngestGovernanceStats, IngestMetricOutcome, Issue,
+    Event, IngestGovernanceQuery, IngestGovernanceStats, IngestMetricOutcome, Issue,
     IssueArchiveMode, IssueArchiveOutcome, IssueArchiveRequest, IssueEventsCursor, IssueEventsOrder,
     IssueStatsQuery, IssueStatsResponse, IssueStatus, IssueStatusEnvironmentCount, StatsBucket,
-    TraceFilter, TraceRecord,
 };
 use crate::reindex::FingerprintOut;
 use async_trait::async_trait;
@@ -14,8 +13,6 @@ pub enum RepositoryError {
     Database(#[from] sqlx::Error),
     #[error("Issue not found: {0}")]
     NotFound(String),
-    #[error("Trace not found: {0}")]
-    TraceNotFound(String),
     #[error("Invalid state transition from {from} to {to}")]
     InvalidTransition { from: String, to: String },
 }
@@ -139,58 +136,17 @@ pub trait IssueRepository: IssueGovernanceRepository + Send + Sync {
     ) -> Result<u64, RepositoryError>;
 }
 
-#[async_trait]
-pub trait TraceRepository: Send + Sync {
-    async fn record_trace(&self, trace: TraceRecord) -> Result<TraceRecord, RepositoryError>;
-
-    async fn get_trace(&self, id: &str) -> Result<TraceRecord, RepositoryError>;
-
-    async fn list_traces(&self, filter: TraceFilter) -> Result<Vec<TraceRecord>, RepositoryError>;
-
-    /// 与 [`TraceRepository::list_traces`] **同过滤条件**的计数（供 `X-Total-Count`，`amend v1.5-7`）。
-    ///
-    /// 不受 `limit/offset` 影响。
-    async fn count_traces(&self, filter: TraceFilter) -> Result<i64, RepositoryError>;
-
-    async fn update_trace_review(
-        &self,
-        id: &str,
-        status: EvalStatus,
-        note: Option<&str>,
-    ) -> Result<TraceRecord, RepositoryError>;
-
-    /// 兼容入口（既有调用方只改状态）：等价于 `update_trace_review(id, status, None)`。
-    async fn update_trace_eval_status(
-        &self,
-        id: &str,
-        status: EvalStatus,
-    ) -> Result<TraceRecord, RepositoryError> {
-        self.update_trace_review(id, status, None).await
-    }
-
-    /// Trace 维度已出现过的项目名去重排序列表（不含 NULL 与空串），
-    /// 供 Web 端项目筛选下拉与 `/api/v1/projects` 聚合使用。
-    async fn list_projects(&self) -> Result<Vec<String>, RepositoryError>;
-
-    /// 分批删除 `COALESCE(updated_at, created_at) < cutoff` 的 traces（`C6`），返回本批删除行数。
-    async fn delete_traces_older_than(
-        &self,
-        cutoff: DateTime<Utc>,
-        batch_size: i64,
-    ) -> Result<u64, RepositoryError>;
-}
-
 // ============================================================================
 // issue 治理读/写能力（契约：`.dev-team/contract-issue-governance.md` FROZEN v1.2）
 //
 // **必需方法（无默认体）**：`IssueRepository: IssueGovernanceRepository` 为超级 trait，
 // 因此两种方言（PG / SQLite）必须同时实现本 trait——缺一即编译失败（刻意的编译期强制）。
-// 既有 `IssueRepository` / `TraceRepository` 的既有方法签名不得修改。
+// 既有 `IssueRepository` 的方法签名不得修改（trace 仓储已于 trace 功能下线时移除）。
 // ============================================================================
 #[async_trait]
 pub trait IssueGovernanceRepository: Send + Sync {
     /// `C3.3`：与 `list_issues` **同过滤条件**的总数（`X-Total-Count` / `envelope.total` 数据源），
-    /// 不受 `limit/offset` 影响（先例：`TraceRepository::count_traces`）。
+    /// 不受 `limit/offset` 影响。
     async fn count_issues(&self, filter: IssueFilter) -> Result<i64, RepositoryError>;
 
     /// `C2.3`：单条归档（置 `archived_at`）。已归档 → 幂等返回既有行（`archived_at` 不变）；

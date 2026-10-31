@@ -1,4 +1,4 @@
-//! PostgreSQL 回归用例（覆盖 events/traces 的 JSONB 载荷解码路径）。
+//! PostgreSQL 回归用例（覆盖 events 的 JSONB 载荷解码路径）。
 //!
 //! 需要 `PONY_TEST_PG_URL` 指向一个**可写的临时测试库**（例如隔离的 `initdb` 集群）；
 //! 未设置时整组跳过，避免在无 PG 的 CI 宿主上误报。
@@ -7,7 +7,7 @@
 //! 导致「同 event_id 重复投递」必现 `ColumnDecode … JSONB vs TEXT` panic（空回复 → worker 重试 → quarantine）。
 
 use pony_sentry_core::{
-    IssueRepository, NewEventRecord, PgIssueRepository, TraceRecord, TraceRepository,
+    IssueRepository, NewEventRecord, PgIssueRepository,
 };
 use serde_json::json;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -146,75 +146,6 @@ async fn event_payload_roundtrip_on_pg() {
 }
 
 /// traces.payload 同属 JSONB：写入合并与读取都必须可用。
-#[tokio::test]
-async fn trace_payload_roundtrip_on_pg() {
-    let Some(repo) = isolated_repo("ponysentry_test_trace").await else {
-        return;
-    };
-
-    let now = chrono::Utc::now();
-    let trace = TraceRecord {
-        id: uuid::Uuid::new_v4().to_string(),
-        session_id: "pg-session-1".to_string(),
-        run_id: None,
-        turn_id: None,
-        environment: "production".to_string(),
-        release: "0.24.35".to_string(),
-        project: Some("job_copilot".to_string()),
-        eval_status: pony_sentry_core::EvalStatus::Unreviewed,
-        payload: json!({"turns": [{"turn_id": "t1", "output": "第一轮"}]}),
-        total_input_tokens: Some(10),
-        total_output_tokens: Some(20),
-        total_duration_ms: Some(30),
-        turn_status: "unknown".to_string(),
-        turns_count: 0,
-        note: None,
-        reported_at: now,
-        created_at: now,
-        updated_at: now,
-    };
-    repo.record_trace(trace).await.expect("trace 首次写入失败");
-
-    // 同 session 增量合并（覆盖 traces.payload 的 JSONB 读取 + 合并 + 回写）
-    let second = TraceRecord {
-        id: uuid::Uuid::new_v4().to_string(),
-        session_id: "pg-session-1".to_string(),
-        run_id: None,
-        turn_id: None,
-        environment: "production".to_string(),
-        release: "0.24.35".to_string(),
-        project: Some("job_copilot".to_string()),
-        eval_status: pony_sentry_core::EvalStatus::Unreviewed,
-        payload: json!({"turns": [{"turn_id": "t2", "output": "第二轮"}]}),
-        total_input_tokens: Some(10),
-        total_output_tokens: Some(20),
-        total_duration_ms: Some(30),
-        turn_status: "unknown".to_string(),
-        turns_count: 0,
-        note: None,
-        reported_at: now,
-        created_at: now,
-        updated_at: now,
-    };
-    let merged = repo.record_trace(second).await.expect("trace 合并失败");
-    let turns = merged.payload["turns"]
-        .as_array()
-        .expect("turns 必须是数组");
-    assert_eq!(
-        turns.len(),
-        2,
-        "增量上报必须合并轮次，实际：{}",
-        merged.payload
-    );
-
-    let traces = repo
-        .list_traces(Default::default())
-        .await
-        .expect("列表读取失败");
-    assert_eq!(traces.len(), 1);
-    assert_eq!(traces[0].session_id, "pg-session-1");
-}
-
 /// 跨环境作用域在 PG 上的行为（唯一索引 (fingerprint, environment) 生效）。
 #[tokio::test]
 async fn environment_scopes_issues_on_pg() {
