@@ -1,0 +1,20 @@
+# pony-sentry 的可观测性适用性声明（ponygo observe init 生成）
+# 形状契约：.agents/skills/observability-onboarding/references/declaration.schema.json；判定口径：.agents/skills/observability-onboarding/references/declaration-rubric.md
+# 四维必须齐全：省略 != 不适用。applicable: false 必须写结构性 reason（不是排期理由）；
+# applicable: true 必须 anchor 指向该维唯一实现落点。
+service: pony-sentry
+kind: k8s-service
+dimensions:
+  metrics:
+    applicable: true
+    anchor: 'crates/server/src/main.rs'
+  tracing:
+    applicable: true
+    anchor: 'crates/server/src/main.rs'
+  logs:
+    applicable: true
+    anchor: 'crates/server/src/main.rs'
+  issues:
+    applicable: true
+    anchor: 'crates/ingest/src/lib.rs'
+reviewed_at: "2026-11-12"

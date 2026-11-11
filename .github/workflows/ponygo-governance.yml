@@ -1,0 +1,18 @@
+# ponygo 治理门（A5 = 薄适配器）：门禁逻辑本体在 .meta/gates/ci-verify.sh（A4），
+# 换 forge 只换这几行壳；本地等价命令 = bash .meta/gates/ci-verify.sh
+name: ponygo-governance
+permissions:
+  contents: read
+
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+
+jobs:
+  governance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run CI Governance Gate
+        run: bash .meta/gates/ci-verify.sh

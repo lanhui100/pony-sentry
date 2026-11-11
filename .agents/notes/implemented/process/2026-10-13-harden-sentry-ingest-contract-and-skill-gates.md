@@ -21,7 +21,7 @@ Status: implemented
 2. 跨进程 IPC 调用往往没有物理调用栈（`stacktrace: null`），导致 Culprit 提取回退为 `null`；
 3. 接入技能（`ponysentry-instrumentation`）未将 `project` 归属与 `culprit` 结构列为强校验门禁，缺乏上报验证时的断言检查。
 
-## 决策内容
+## Decision
 1. **同义词扩展与严格项目契约（服务端）**：
    - 在 `infer_project_name` 中增加对 `tags.service`、`tags.app`、`tags.application`、`extra.service` 等显式同义词的支持；
    - **严禁盲猜项目名**：服务端绝不根据技术栈特征（如 Tauri / IPC 命令）盲猜项目归属（例如不可将未带项目的 IPC 错误推测为 `job_copilot`），若客户端未提供有效项目标识，严格保持 `project: null` 并在响应中产生 `missing_project` 警告。
@@ -44,7 +44,7 @@ Status: implemented
 - **纯粹要求客户端修复，服务端不推断**：
   - 理由被否决：真实多进程/IPC 错误天然缺乏传统 call stack，若服务端不提供特征提炼支持，即使客户端规范化也无法有效生成 Culprit。
 
-## 验收结果与物理收据
+## 物理收据
 - 原生测试门禁：`cargo test` 全库 45+ 测试用例全绿（Exit Code 0）。
 - 生产环境重索引验证：
   - `[TEST] Probe issue from campus_collector` 的 `project` 规范识别为 `campus_collector`；

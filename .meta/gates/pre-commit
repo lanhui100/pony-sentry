@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# >>> ponygo-gate: adr-verify v1 >>>
+if [ -f "$(git rev-parse --show-toplevel)/.meta/gates/adr-verify.sh" ]; then
+  bash "$(git rev-parse --show-toplevel)/.meta/gates/adr-verify.sh" || exit 1
+fi
+# <<< ponygo-gate: adr-verify v1 <<<
 # .meta/gates/pre-commit
 # Tier 1 Gate: 本地极速轻量门禁 (< 2s)
 # 职责：语法格式快速校验 + 敏感信息/密钥泄露扫描防护

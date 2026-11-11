@@ -3,3 +3,4 @@
 # 合法键：level / ai-surface / docs-tier（docs-tier: on|off 是文档分层的启用声明，目录存在不等于已激活，见 maturity-ladder §5 判据 2.5）。
 
 level: 1
+ai-surface: on
