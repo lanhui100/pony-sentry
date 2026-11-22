@@ -27,3 +27,5 @@ __pycache__/
 # backlog v3 运行时状态（锁与当前活动批次指针，不入仓）
 backlog/.locks/
 backlog/.state/
+# agent 运行时状态（graph-runs 等本机会话数据，不入仓）
+.pony-agent/
