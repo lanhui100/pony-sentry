@@ -4,6 +4,17 @@ if [ -f "$(git rev-parse --show-toplevel)/.meta/gates/adr-verify.sh" ]; then
   bash "$(git rev-parse --show-toplevel)/.meta/gates/adr-verify.sh" || exit 1
 fi
 # <<< ponygo-gate: adr-verify v1 <<<
+# backlog 账本门（在 adr-verify 哨兵块**之外**接线：哨兵块由 ponygo 生成，重写只覆盖块内内容）
+# fail-closed：门脚本缺失或未通过一律拒绝提交，不静默放行。
+BL_GATE="$(git rev-parse --show-toplevel)/.meta/gates/backlog-gate.sh"
+if [ ! -f "$BL_GATE" ]; then
+  echo "❌ [FAIL] backlog-gate.sh 缺失（fail-closed：backlog 账本门必须在本仓内真实可执行）" >&2
+  exit 1
+fi
+if ! bash "$BL_GATE"; then
+  echo "❌ [FAIL] backlog 账本门未通过（lint/doctor/verify-archive）" >&2
+  exit 1
+fi
 # .meta/gates/pre-commit
 # Tier 1 Gate: 本地极速轻量门禁 (< 2s)
 # 职责：语法格式快速校验 + 敏感信息/密钥泄露扫描防护

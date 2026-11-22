@@ -32,6 +32,20 @@ repo 模板文件与 `ponygo` 内 heredoc 双写，EOL 归一后逐字节一致�
 `.github/workflows/ci.yml:47` 的 `governance` job 跑 `bash .meta/gates/scratch-hygiene.sh && bash .meta/gates/scratch-hygiene.spec.sh`；
 本地 pre-commit 不跑它，秒级预算留给 A1。
 
+### 实例门禁 backlog 账本门（init 不播种，本地 + CI 双点接线）
+
+<!-- 说明：本节登记本仓实例自有的账本门。BACKLOG-GATE:BEGIN 标记内的机读表供人审阅，门禁真源仍是 backlog-gate.sh。 -->
+
+| 资产 | 路径 | 角色 | 退出语义 |
+|---|---|---|---|
+| 账本门 | `.meta/gates/backlog-gate.sh` | v3 批次日志账本门：`scripts/backlog.mjs lint`（批次结构 + fold 不变量 + 租约）→ `doctor`（跨归档/租约对账）→ `verify-archive`（归档 sha256 封印）；v2 过渡仓走只读兼容并提示迁移；有 `backlog/log/` 却缺 `backlog/MODEL` 判布局不一致；无 node 即 fail-closed | 0 放行 / 非零拒绝 |
+| 账本门自检 | `.meta/gates/backlog-gate.spec.sh` | 上者的负样本判据（P1–P3 放行 + N1–N8 拒绝 + H pre-commit 接线；H 夹具按本仓 `core.hooksPath` 寻址） | 0 = 自检通过 |
+
+接线 = **两点**：本地 `core.hooksPath = .meta/gates` 的 `pre-commit` 在 `adr-verify` 哨兵块**之外**
+调用（门脚本缺失即 fail-closed 拒绝提交）；CI 在 `.github/workflows/ci.yml` 的 `tier3-gates` 有独立
+step 依次跑 `backlog-gate.sh` 与 `backlog-gate.spec.sh`（先 `setup-node@v4`，判定真源是 node 脚本）。
+决策与丢字段取舍见 `.agents/notes/implemented/process/2026-11-22-migrate-backlog-ledger-to-v3-batch-log.md`。
+
 ### 承诺 → 非零退出命令
 
 | 承诺（maturity-ladder §5） | 命令 | 命中判据 |

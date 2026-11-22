@@ -16,6 +16,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # backlog 账本门（独立 step：判定真源 = scripts/backlog.mjs；缺 node 时脚本自身 fail-closed）
+      - name: Setup Node.js (backlog gate)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Backlog Ledger Gate
+        run: bash .meta/gates/backlog-gate.sh
+
+      - name: Backlog Ledger Gate Self-Spec (negative samples)
+        run: bash .meta/gates/backlog-gate.spec.sh
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:

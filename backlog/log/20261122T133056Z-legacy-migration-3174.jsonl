@@ -1,0 +1,2 @@
+{"kind":"batch.start","model":"backlog-v3","batch_id":"20261122T133056Z-legacy-migration-3174","surface":"legacy-migration","created_at":"2026-11-22T13:30:56.935Z"}
+{"kind":"record","at":"2026-11-22T13:30:47.000Z","task":{"id":"B1795354247407","category":"Task","priority":"P0","status":"todo","title":"backlog 账本升级 v3（legacy→v2→v3 单提交迁移）","description":"旧载体 backlog/backlog.md 冻结到 backlog/legacy/；4 条 done 转入 archive/tasks-2026.jsonl；迁移后三绿并接线门禁。","created_at":"2026-11-22T13:30:47.000Z","source_ref":"backlog/legacy/backlog.md","metadata":{"fingerprint":"backlog::migrate-v3"}}}
