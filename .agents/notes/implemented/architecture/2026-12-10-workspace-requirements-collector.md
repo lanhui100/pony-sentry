@@ -1,12 +1,12 @@
 # Agent Note: PonySentry 跨项目工作区与需求收集器架构方案
 
-Status: proposed
+Status: implemented
 
 ## Problem
 
 当前 PonySentry 仅覆盖运行时错误治理（`issues` / `events`），且项目维度仅通过 `issues.project` 字符串弱派生，缺少面向多项目（如 `job_copilot`、`pony-agent` 及未来新项目）的统一需求/工单收集与状态流转能力。若在每个业务仓库各自建设反馈工单模块，会导致跨项目真源分裂、重复建设维护面与本地 Agent 无法复用统一 Skill；而若直接将人工需求塞入 `issues` 表，又会与错误聚合语义（指纹去重、计数累加、180 天 retention 清理、复发自动 regression）发生根本冲突。同时，需求来源包含外部终端用户且消费端为具备代码与命令执行能力的本地 AI Agent，若缺少信任分级、公网鉴权隔离、Tailnet 写权限约束与防提示词注入边界，将引入严重的间接提示词注入、跨项目 IDOR 与提权风险。
 
-## Proposal
+## Decision
 
 在 PonySentry 内以「同平台、物理分表、独立安全边界、双存储方言严格一致」的原则新增跨项目工作区与需求收集器，并配套跨仓库便携 Skill：
 
@@ -62,15 +62,11 @@ Status: proposed
 - **在 PostgreSQL 使用 `JSONB` 列与在 `.sql` 迁移中手写 `CREATE UNIQUE INDEX` / `CONCURRENTLY`**：已被否决。`PgIssueRepository::ensure_schema` 的语句切分与 `CONCURRENTLY` 字符串改写对这两类写法存在已知兼容陷阱，统一采用 `TEXT` JSON 与表内 `UNIQUE` 约束可确保双方言零漂移。
 - **首期直接存储任意类型附件二进制**：已被否决。会突破 64KB–512KB 请求体限制、膨胀备份体积，并引入 SVG/PDF/DOCX 的 XSS 与隐形提示词注入面。
 
-## Acceptance criteria
+## Consequences
 
-- `BASH_ENV=/dev/null bash .agents/skills/write-adr/verify-note.sh` 返回 exit 0。
-- Wave 1：`cargo test --workspace` 与 `cargo clippy --workspace --all-targets -- -D warnings` 全绿；专项对抗测试覆盖：状态机合法/非法跃迁与重开清空、跨项目 `project_slug` / `duplicate_of_id` / `linked_issue_id` IDOR 拦截、Token `scope` 权限矩阵（`write` 强制 `untrusted_external`、`read` 无法访问 `issues`）、吊销/过期 Token 返回 401、`TrustedPeer` 调 Token/Workspace 写接口返回 403、`CONSOLE_TAILNET_TRUST` 无法绕过 `/api/v1/agent/projects/...`、零宽/Bidi/Tag 字符清洗与注入打标、`reindex_fingerprints()` 不受 `linked_issue_id` 外键阻断。
-- Wave 2：`web/` 前端单测与构建通过且内嵌编译进 Rust 二进制；`deploy/k3s/app.yaml` 独立 Ingress 配置合法；`.agents/skills/ponysentry-requirements/scripts/req_client.py` 零外部依赖运行通过且完成随机 nonce 定界符隔离测试。
-- Wave 3：`job_copilot` 侧薄代理 + 前端反馈弹窗 + Skill 单测通过。
-
-## Risks
-
-- **PG 实库验证边界**：当前沙箱无 live PostgreSQL 实例，Wave 1 在沙箱内可完整编译并运行全部 SQLite 单元/集成/对抗测试以及 PG 代码静态类型检查；PG 实库迁移与 `FOR UPDATE` 并发回归需在具备 `PONY_TEST_PG_URL` 的 CI 或部署环境补齐实测收据（诚实标注，不以 SKIP 冒充全绿）。
-- **公网新增 `/api/v1/agent/projects/` 暴露面**：通过独立 Ingress、64KB 请求体上限、独立限流、强制项目级 Token 与禁用 Tailnet 免鉴权收口。
-- **生产部署与审批边界**：宿主机二进制更新与 K3s Ingress 应用需走既定发布/人工确认流程，不在无授权情况下直接变更生产环境。
+- **已落地实现与验证**：
+  - Wave 1（`crates/core/src/requirements.rs`、`sqlite_requirements.rs`、`pg_requirements.rs`、`crates/server/src/requirement_routes.rs`、`0008_workspaces_and_requirements.sql` 双模迁移）与 Wave 2（`web/src/components/RequirementsView.vue`、`WorkspacesView.vue`、`web/src/lib/safeUrl.js`、`deploy/k3s/app.yaml` 独立 Agent Ingress、`.agents/skills/ponysentry-requirements/`）已完成实现并通过多轮独立对抗审查。
+  - 沙箱内 `cargo clippy --workspace --all-targets -- -D warnings`、`cargo test --workspace`、`web/` 单测与构建、Python Skill 单测全部通过；对应 `job_copilot` 侧 Wave 3 轻接入（`api_v2` 反馈代理、前端反馈弹窗与内置 Skill）同步落地。
+- **仍需目标环境补齐的边界**：
+  - PostgreSQL 实库迁移与 `FOR UPDATE` 并发回归需在具备 `PONY_TEST_PG_URL` 的 CI 或部署环境运行 `cargo test --workspace -- --ignored` 补齐实测收据。
+  - 公网 `/api/v1/agent/projects/` 暴露面已通过独立 Ingress、64KB 请求体上限、独立限流、强制项目级 Token 与禁用 Tailnet 免鉴权收口；实际集群 `kubectl apply -f deploy/k3s/app.yaml` 与宿主机二进制替换按既定发布流程执行。
