@@ -333,17 +333,35 @@ impl RequirementRepository for SqliteIssueRepository {
         .fetch_optional(&self.pool)
         .await?;
 
-        Ok(row.map(|r| {
-            let scopes_raw: String = r.get("scopes");
-            TokenAuthRecord {
-                id: r.get("id"),
-                project_slug: r.get("project_slug"),
-                token_hash: r.get("token_hash"),
-                scopes: parse_scopes(&scopes_raw),
-                expires_at: parse_opt_dt(r.get("expires_at")),
-                revoked_at: parse_opt_dt(r.get("revoked_at")),
-                last_used_at: parse_opt_dt(r.get("last_used_at")),
-            }
+        let Some(r) = row else {
+            return Ok(None);
+        };
+        let scopes_raw: String = r.get("scopes");
+        let raw_expires: Option<String> = r.get("expires_at");
+        let raw_revoked: Option<String> = r.get("revoked_at");
+        // Fail closed if non-NULL expires_at or revoked_at cannot be parsed as RFC3339
+        let expires_at = match raw_expires {
+            None => None,
+            Some(ref raw) => match DateTime::parse_from_rfc3339(raw) {
+                Ok(dt) => Some(dt.with_timezone(&Utc)),
+                Err(_) => return Ok(None),
+            },
+        };
+        let revoked_at = match raw_revoked {
+            None => None,
+            Some(ref raw) => match DateTime::parse_from_rfc3339(raw) {
+                Ok(dt) => Some(dt.with_timezone(&Utc)),
+                Err(_) => return Ok(None),
+            },
+        };
+        Ok(Some(TokenAuthRecord {
+            id: r.get("id"),
+            project_slug: r.get("project_slug"),
+            token_hash: r.get("token_hash"),
+            scopes: parse_scopes(&scopes_raw),
+            expires_at,
+            revoked_at,
+            last_used_at: parse_opt_dt(r.get("last_used_at")),
         }))
     }
 
@@ -604,8 +622,8 @@ impl RequirementRepository for SqliteIssueRepository {
                 }
 
                 let next_priority = input.priority.unwrap_or(current.priority);
-                let next_ai_decision = input.ai_decision.unwrap_or(current.ai_decision);
-                let next_ai_summary = match &input.ai_summary {
+                let mut next_ai_decision = input.ai_decision.unwrap_or(current.ai_decision);
+                let mut next_ai_summary = match &input.ai_summary {
                     Some(Some(s)) => {
                         let cleaned = sanitize_text(s.trim(), MAX_TEXT_LEN);
                         if cleaned.is_empty() {
@@ -669,12 +687,14 @@ impl RequirementRepository for SqliteIssueRepository {
                 let now = Utc::now();
                 let mut next_resolved_at = current.resolved_at;
 
-                // Reopen hygiene: clear terminal metadata when transitioning terminal -> open
+                // Reopen hygiene: clear terminal metadata & stale AI triage when transitioning terminal -> open
                 if current.status.is_terminal() && next_status == RequirementStatus::Open {
                     next_resolved_at = None;
                     next_discard_reason = None;
                     next_duplicate_of_id = None;
                     next_resolution_note = None;
+                    next_ai_decision = None;
+                    next_ai_summary = None;
                 }
 
                 if next_status == RequirementStatus::Rejected
@@ -685,6 +705,12 @@ impl RequirementRepository for SqliteIssueRepository {
                 {
                     return Err(RepositoryError::Validation(
                         "discard_reason is required when rejecting a requirement".to_string(),
+                    ));
+                }
+
+                if next_status != RequirementStatus::Duplicate && next_duplicate_of_id.is_some() {
+                    return Err(RepositoryError::Validation(
+                        "duplicate_of_id is only allowed when status is duplicate".to_string(),
                     ));
                 }
 
@@ -703,25 +729,42 @@ impl RequirementRepository for SqliteIssueRepository {
                             "requirement cannot be duplicate of itself".to_string(),
                         ));
                     }
-                    let target_row = sqlx::query(
-                        "SELECT duplicate_of_id FROM requirements WHERE id = ? AND project_slug = ?",
-                    )
-                    .bind(dup_id)
-                    .bind(project_slug)
-                    .fetch_optional(&mut *tx)
-                    .await?;
-                    match target_row {
-                        None => {
-                            return Err(RepositoryError::Validation(
-                                "duplicate_of_id must exist in the same project".to_string(),
-                            ));
-                        }
-                        Some(r) => {
-                            let target_dup: Option<String> = r.get("duplicate_of_id");
-                            if target_dup.as_deref() == Some(current.id.as_str()) {
-                                return Err(RepositoryError::Validation(
-                                    "duplicate_of_id creates a direct cycle".to_string(),
-                                ));
+                    let mut cursor = dup_id.to_string();
+                    for hop in 0..16 {
+                        let target_row = sqlx::query(
+                            "SELECT duplicate_of_id FROM requirements WHERE id = ? AND project_slug = ?",
+                        )
+                        .bind(&cursor)
+                        .bind(project_slug)
+                        .fetch_optional(&mut *tx)
+                        .await?;
+                        match target_row {
+                            None => {
+                                if hop == 0 {
+                                    return Err(RepositoryError::Validation(
+                                        "duplicate_of_id must exist in the same project".to_string(),
+                                    ));
+                                }
+                                break;
+                            }
+                            Some(r) => {
+                                let target_dup: Option<String> = r.get("duplicate_of_id");
+                                match target_dup {
+                                    Some(next_id) if next_id == current.id => {
+                                        return Err(RepositoryError::Validation(
+                                            "duplicate_of_id creates a cycle".to_string(),
+                                        ));
+                                    }
+                                    Some(next_id) => {
+                                        if hop == 15 {
+                                            return Err(RepositoryError::Validation(
+                                                "duplicate_of_id chain exceeds maximum depth".to_string(),
+                                            ));
+                                        }
+                                        cursor = next_id;
+                                    }
+                                    None => break,
+                                }
                             }
                         }
                     }

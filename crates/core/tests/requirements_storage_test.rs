@@ -388,3 +388,175 @@ async fn token_expiry_and_revocation_checked_in_rust() {
         .unwrap();
     assert!(!auth.is_active_at(Utc::now()));
 }
+
+#[tokio::test]
+async fn reopen_clears_ai_triage_and_non_duplicate_rejects_duplicate_of_id_and_3_cycle() {
+    let repo = SqliteIssueRepository::new(create_pool("sqlite::memory:").await.unwrap());
+    repo.migrate().await.unwrap();
+
+    repo.create_workspace(CreateWorkspaceInput {
+        slug: "alpha".to_string(),
+        display_name: "Alpha".to_string(),
+        repo_url: None,
+        description: None,
+    })
+    .await
+    .unwrap();
+    repo.create_workspace(CreateWorkspaceInput {
+        slug: "beta".to_string(),
+        display_name: "Beta".to_string(),
+        repo_url: None,
+        description: None,
+    })
+    .await
+    .unwrap();
+
+    let mk = |slug: &str, title: &str| CreateRequirementInput {
+        project_slug: slug.to_string(),
+        kind: RequirementKind::Feature,
+        title: title.to_string(),
+        description: "desc".to_string(),
+        priority: Some(RequirementPriority::P2),
+        source: RequirementSource::WebConsole,
+        trust_level: TrustLevel::TrustedInternal,
+        reporter: None,
+        context_json: json!({}),
+        attachments_json: json!([]),
+        linked_issue_id: None,
+        actor_type: ActorType::Admin,
+        actor_id: Some("admin".to_string()),
+    };
+
+    let req_a = repo.create_requirement(mk("alpha", "Req A")).await.unwrap();
+    let req_b = repo.create_requirement(mk("alpha", "Req B")).await.unwrap();
+    let req_c = repo.create_requirement(mk("alpha", "Req C")).await.unwrap();
+    let req_other = repo.create_requirement(mk("beta", "Other")).await.unwrap();
+
+    // Non-duplicate status with duplicate_of_id must fail with Validation (blocks cross-project IDOR & FK 500)
+    let err = repo
+        .update_requirement(
+            "alpha",
+            &req_a.id,
+            UpdateRequirementInput {
+                duplicate_of_id: Some(Some(req_other.id.clone())),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(err, RepositoryError::Validation(_)), "got {err:?}");
+
+    // 3-node cycle check: A -> B, B -> C, then C -> A must fail
+    repo.update_requirement(
+        "alpha",
+        &req_a.id,
+        UpdateRequirementInput {
+            status: Some(RequirementStatus::Duplicate),
+            duplicate_of_id: Some(Some(req_b.id.clone())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    repo.update_requirement(
+        "alpha",
+        &req_b.id,
+        UpdateRequirementInput {
+            status: Some(RequirementStatus::Duplicate),
+            duplicate_of_id: Some(Some(req_c.id.clone())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let cycle_err = repo
+        .update_requirement(
+            "alpha",
+            &req_c.id,
+            UpdateRequirementInput {
+                status: Some(RequirementStatus::Duplicate),
+                duplicate_of_id: Some(Some(req_a.id.clone())),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(cycle_err, RepositoryError::Validation(_)), "got {cycle_err:?}");
+
+    // Reopen must clear ai_decision and ai_summary as well as discard_reason
+    repo.update_requirement(
+        "alpha",
+        &req_c.id,
+        UpdateRequirementInput {
+            status: Some(RequirementStatus::Rejected),
+            discard_reason: Some(Some("out of scope".to_string())),
+            ai_decision: Some(Some(AiDecision::Discard)),
+            ai_summary: Some(Some("stale ai summary".to_string())),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    let reopened = repo
+        .update_requirement(
+            "alpha",
+            &req_c.id,
+            UpdateRequirementInput {
+                status: Some(RequirementStatus::Open),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(reopened.status, RequirementStatus::Open);
+    assert!(reopened.discard_reason.is_none());
+    assert!(reopened.ai_decision.is_none());
+    assert!(reopened.ai_summary.is_none());
+}
+
+#[tokio::test]
+async fn concurrent_create_requirement_allocates_contiguous_seq_no() {
+    let repo = std::sync::Arc::new(
+        SqliteIssueRepository::new(create_pool("sqlite::memory:").await.unwrap()),
+    );
+    repo.migrate().await.unwrap();
+    repo.create_workspace(CreateWorkspaceInput {
+        slug: "conc".to_string(),
+        display_name: "Conc".to_string(),
+        repo_url: None,
+        description: None,
+    })
+    .await
+    .unwrap();
+
+    let mut handles = Vec::new();
+    for i in 0..8 {
+        let r = repo.clone();
+        handles.push(tokio::spawn(async move {
+            r.create_requirement(CreateRequirementInput {
+                project_slug: "conc".to_string(),
+                kind: RequirementKind::Bug,
+                title: format!("Concurrent req {i}"),
+                description: "body".to_string(),
+                priority: None,
+                source: RequirementSource::WebConsole,
+                trust_level: TrustLevel::TrustedInternal,
+                reporter: None,
+                context_json: json!({}),
+                attachments_json: json!([]),
+                linked_issue_id: None,
+                actor_type: ActorType::Admin,
+                actor_id: None,
+            })
+            .await
+            .unwrap()
+            .seq_no
+        }));
+    }
+    let mut seqs = Vec::new();
+    for h in handles {
+        seqs.push(h.await.unwrap());
+    }
+    seqs.sort();
+    assert_eq!(seqs, vec![1, 2, 3, 4, 5, 6, 7, 8]);
+}

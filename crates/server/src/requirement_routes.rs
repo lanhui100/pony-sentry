@@ -32,7 +32,7 @@ pub struct AuthenticatedProjectToken(pub TokenAuthRecord);
 
 fn require_strict_admin(cred: Option<&Extension<AdminCredential>>) -> Result<(), (StatusCode, &'static str)> {
     match cred.map(|Extension(c)| *c) {
-        Some(AdminCredential::Static)
+        Some(AdminCredential::StaticAdmin)
         | Some(AdminCredential::SessionCookie(SessionOrigin::Manual))
         | Some(AdminCredential::SessionBearer(SessionOrigin::Manual)) => Ok(()),
         _ => Err((StatusCode::FORBIDDEN, "Forbidden")),
@@ -493,7 +493,7 @@ async fn handle_admin_update_requirement(
                 resolution_note: req.resolution_note,
                 discard_reason: req.discard_reason,
                 duplicate_of_id: req.duplicate_of_id,
-                archived: req.archived,
+                archived: None,
                 note: req.note,
                 actor_type: Some(ActorType::Admin),
                 actor_id: Some("console_admin".to_string()),
@@ -728,19 +728,20 @@ async fn handle_agent_create_requirement(
     }
 
     let is_triage = token.has_scope(TokenScope::Triage);
-    let (source, trust_level, priority, actor_type) = if is_triage {
+    let (source, trust_level, priority, linked_issue_id, actor_type) = if is_triage {
         let src = req.source.unwrap_or(RequirementSource::Agent);
         let trust = if src == RequirementSource::ProductUser {
             TrustLevel::UntrustedExternal
         } else {
             TrustLevel::TrustedInternal
         };
-        (src, trust, req.priority, ActorType::Agent)
+        (src, trust, req.priority, req.linked_issue_id, ActorType::Agent)
     } else {
-        // External `write` token: unconditionally force ProductUser + UntrustedExternal, ignore priority
+        // External `write` token: unconditionally force ProductUser + UntrustedExternal, ignore priority & linked_issue_id
         (
             RequirementSource::ProductUser,
             TrustLevel::UntrustedExternal,
+            None,
             None,
             ActorType::User,
         )
@@ -759,7 +760,7 @@ async fn handle_agent_create_requirement(
             reporter: req.reporter,
             context_json: req.context_json.unwrap_or_else(|| json!({})),
             attachments_json: json!([]),
-            linked_issue_id: req.linked_issue_id,
+            linked_issue_id,
             actor_type,
             actor_id: Some(format!("token:{}", token.id)),
         })

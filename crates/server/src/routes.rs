@@ -155,12 +155,19 @@ impl AppState {
         method: &Method,
     ) -> Result<AdminCredential, AdminAuthError> {
         if let Some(provided) = extract_provided_token(headers) {
-            if static_token_matches(
-                self.admin_token.as_deref(),
-                self.client_token.as_deref(),
-                provided,
-            ) {
-                return Ok(AdminCredential::Static);
+            if self
+                .admin_token
+                .as_deref()
+                .is_some_and(|expected| token_matches(provided, expected))
+            {
+                return Ok(AdminCredential::StaticAdmin);
+            }
+            if self
+                .client_token
+                .as_deref()
+                .is_some_and(|expected| token_matches(provided, expected))
+            {
+                return Ok(AdminCredential::StaticClient);
             }
         }
         if self.admin_token.is_none() && self.client_token.is_none() {
@@ -205,7 +212,8 @@ enum AuthOutcome {
 /// 管理侧请求使用的凭证类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AdminCredential {
-    Static,
+    StaticAdmin,
+    StaticClient,
     SessionCookie(SessionOrigin),
     SessionBearer(SessionOrigin),
     TailnetReadOnly,
@@ -611,16 +619,25 @@ async fn handle_create_session(
     }
 
     let token = body.token.trim();
-    if !static_token_matches(
-        state.admin_token.as_deref(),
-        state.client_token.as_deref(),
-        token,
-    ) {
+    let is_admin = state
+        .admin_token
+        .as_deref()
+        .is_some_and(|expected| token_matches(token, expected));
+    let is_client = !is_admin
+        && state
+            .client_token
+            .as_deref()
+            .is_some_and(|expected| token_matches(token, expected));
+    if !is_admin && !is_client {
         state.sessions.record_login_failure(&login_key);
         return unauthorized().into_response();
     }
     state.sessions.record_login_success(&login_key);
-    let created = state.sessions.create();
+    let created = if is_admin {
+        state.sessions.create()
+    } else {
+        state.sessions.create_client()
+    };
     session_created_response(
         &state,
         &created.token,

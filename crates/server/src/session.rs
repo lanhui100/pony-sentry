@@ -26,6 +26,7 @@ const LOGIN_MAX_FAILURES: u32 = 5;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionOrigin {
     Manual,
+    ManualClient,
     TrustedPeer,
 }
 
@@ -92,6 +93,10 @@ impl SessionStore {
     /// 手动签发的会话（静态 token 登录）：`create_with_origin(SessionOrigin::Manual)` 的薄封装。
     pub fn create(&self) -> CreatedSession {
         self.create_session(SessionOrigin::Manual)
+    }
+
+    pub fn create_client(&self) -> CreatedSession {
+        self.create_session(SessionOrigin::ManualClient)
     }
 
     /// 按来源签发会话，返回 `(session_token, csrf_token)`；驱逐策略见 [`Self::create_session`]。

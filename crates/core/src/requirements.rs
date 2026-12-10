@@ -2,7 +2,6 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
-use uuid::Uuid;
 
 pub const MAX_SLUG_LEN: usize = 64;
 pub const MAX_DISPLAY_NAME_LEN: usize = 120;
@@ -634,8 +633,7 @@ pub fn sanitize_text(input: &str, max_chars: usize) -> String {
         if count >= max_chars {
             break;
         }
-        let cp = c as u32;
-        if (cp <= 0x1F && c != '\n' && c != '\t') || cp == 0x7F || is_dangerous_unicode(c) {
+        if (c.is_control() && c != '\n' && c != '\t') || is_dangerous_unicode(c) {
             continue;
         }
         out.push(c);
@@ -733,8 +731,7 @@ pub fn detect_risk_flags(texts: &[&str]) -> Vec<String> {
 /// and its lowercase SHA-256 hex hash.
 pub fn generate_project_token() -> (String, String, String) {
     let mut bytes = [0u8; 32];
-    bytes[..16].copy_from_slice(Uuid::new_v4().as_bytes());
-    bytes[16..].copy_from_slice(Uuid::new_v4().as_bytes());
+    getrandom::getrandom(&mut bytes).expect("OS CSPRNG unavailable");
     let encoded = base64url_encode(&bytes);
     let plaintext = format!("ps_proj_{}", encoded);
     let prefix: String = plaintext.chars().take(16).collect();

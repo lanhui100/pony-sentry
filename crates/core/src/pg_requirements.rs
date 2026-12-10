@@ -577,8 +577,8 @@ impl RequirementRepository for PgIssueRepository {
         }
 
         let next_priority = input.priority.unwrap_or(current.priority);
-        let next_ai_decision = input.ai_decision.unwrap_or(current.ai_decision);
-        let next_ai_summary = match &input.ai_summary {
+        let mut next_ai_decision = input.ai_decision.unwrap_or(current.ai_decision);
+        let mut next_ai_summary = match &input.ai_summary {
             Some(Some(s)) => {
                 let cleaned = sanitize_text(s.trim(), MAX_TEXT_LEN);
                 if cleaned.is_empty() { None } else { Some(cleaned) }
@@ -627,6 +627,8 @@ impl RequirementRepository for PgIssueRepository {
             next_discard_reason = None;
             next_duplicate_of_id = None;
             next_resolution_note = None;
+            next_ai_decision = None;
+            next_ai_summary = None;
         }
 
         if next_status == RequirementStatus::Rejected
@@ -637,6 +639,12 @@ impl RequirementRepository for PgIssueRepository {
         {
             return Err(RepositoryError::Validation(
                 "discard_reason is required when rejecting a requirement".to_string(),
+            ));
+        }
+
+        if next_status != RequirementStatus::Duplicate && next_duplicate_of_id.is_some() {
+            return Err(RepositoryError::Validation(
+                "duplicate_of_id is only allowed when status is duplicate".to_string(),
             ));
         }
 
@@ -655,25 +663,42 @@ impl RequirementRepository for PgIssueRepository {
                     "requirement cannot be duplicate of itself".to_string(),
                 ));
             }
-            let target_row = sqlx::query(
-                "SELECT duplicate_of_id FROM requirements WHERE id = $1 AND project_slug = $2",
-            )
-            .bind(dup_id)
-            .bind(project_slug)
-            .fetch_optional(&mut *tx)
-            .await?;
-            match target_row {
-                None => {
-                    return Err(RepositoryError::Validation(
-                        "duplicate_of_id must exist in the same project".to_string(),
-                    ));
-                }
-                Some(r) => {
-                    let target_dup: Option<String> = r.get("duplicate_of_id");
-                    if target_dup.as_deref() == Some(current.id.as_str()) {
-                        return Err(RepositoryError::Validation(
-                            "duplicate_of_id creates a direct cycle".to_string(),
-                        ));
+            let mut cursor = dup_id.to_string();
+            for hop in 0..16 {
+                let target_row = sqlx::query(
+                    "SELECT duplicate_of_id FROM requirements WHERE id = $1 AND project_slug = $2 FOR SHARE",
+                )
+                .bind(&cursor)
+                .bind(project_slug)
+                .fetch_optional(&mut *tx)
+                .await?;
+                match target_row {
+                    None => {
+                        if hop == 0 {
+                            return Err(RepositoryError::Validation(
+                                "duplicate_of_id must exist in the same project".to_string(),
+                            ));
+                        }
+                        break;
+                    }
+                    Some(r) => {
+                        let target_dup: Option<String> = r.get("duplicate_of_id");
+                        match target_dup {
+                            Some(next_id) if next_id == current.id => {
+                                return Err(RepositoryError::Validation(
+                                    "duplicate_of_id creates a cycle".to_string(),
+                                ));
+                            }
+                            Some(next_id) => {
+                                if hop == 15 {
+                                    return Err(RepositoryError::Validation(
+                                        "duplicate_of_id chain exceeds maximum depth".to_string(),
+                                    ));
+                                }
+                                cursor = next_id;
+                            }
+                            None => break,
+                        }
                     }
                 }
             }
