@@ -1,3 +1,5 @@
+#![allow(clippy::result_large_err)]
+
 use crate::session::{
     csrf_token_from_header, session_token_from_bearer, session_token_from_cookie, SessionOrigin,
     SessionStore,
