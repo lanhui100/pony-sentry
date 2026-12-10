@@ -1,3 +1,4 @@
+pub mod requirement_routes;
 pub mod routes;
 pub mod session;
 pub mod trust;
