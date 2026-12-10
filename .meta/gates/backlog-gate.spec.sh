@@ -21,6 +21,7 @@
 #   N7 有 backlog/log/ 但缺 MODEL（布局不一致）→ 拒绝（fail-closed）
 #   N8 无 node → fail-closed 拒绝
 #   H  pre-commit 接线：门在场 → commit 放行；门缺失 → fail-closed 拒绝
+#   H2 CI 形态：无本地 core.hooksPath（全新检出）时仍能解析已提交布局、不自假红
 # ============================================================
 set -u
 
@@ -162,13 +163,29 @@ if env -i PATH=/nonexistent PONYGO_WORKSPACE_ROOT="$c" PONY_BACKLOG_ROOT="$c" "$
 fi
 grep -qF 'fail-closed' "$c/gate.out" || fail "N8 拒绝文案缺失 fail-closed"
 
+# 钩子目录解析：先信本地 core.hooksPath，再回落到**已提交布局**（.githooks / .meta/gates）。
+# 只信本地配置会在 CI 全新检出上假红（core.hooksPath 是本地配置、不入库）；
+# 只信硬编码 .githooks 会在本仓这种 .meta/gates 布局上假红。两条路都要能被解析到。
+resolve_hook_dir() {
+  local root="$1" dir cand
+  dir=$( ( cd "$root" && git config --get core.hooksPath ) 2>/dev/null || true )
+  if [ -z "$dir" ] || [ ! -f "$root/$dir/pre-commit" ]; then
+    for cand in .githooks .meta/gates; do
+      if [ -f "$root/$cand/pre-commit" ]; then
+        dir="$cand"
+        break
+      fi
+    done
+  fi
+  [ -n "$dir" ] || dir=.githooks
+  printf '%s\n' "$dir"
+}
+
 # H pre-commit 接线：门在场必须放行，门缺失必须 fail-closed 拒绝
 command -v git >/dev/null 2>&1 || fail "H 需要 git 才能验证 pre-commit 接线"
-# 夹具必须跟随**本仓真实布局**：hooksPath 可能是 .githooks（参考实现）也可能是 .meta/gates
-# （本仓）。硬编码 .githooks 会让 spec 在合法仓上假红。
-HOOK_DIR=$( ( cd "$ROOT" && git config --get core.hooksPath ) 2>/dev/null || true )
-HOOK_DIR=${HOOK_DIR:-.githooks}
-[ -f "$ROOT/$HOOK_DIR/pre-commit" ] || fail "H 缺 $HOOK_DIR/pre-commit（本仓未接线 pre-commit）"
+HOOK_DIR=$(resolve_hook_dir "$ROOT")
+[ -f "$ROOT/$HOOK_DIR/pre-commit" ] \
+  || fail "H 缺 $HOOK_DIR/pre-commit（本仓未接线 pre-commit；已探测 core.hooksPath/.githooks/.meta/gates）"
 h="$TMPDIR_SPEC/hook-wiring"
 mkdir -p "$h"
 (
@@ -206,5 +223,18 @@ if ( cd "$h" && git commit -qm blocked ) >"$h/hook2.out" 2>&1; then
 fi
 grep -qF 'fail-closed' "$h/hook2.out" || fail "H 拒绝文案缺失 fail-closed"
 
-echo "backlog-gate.spec: PASS（P1–P3 放行 + N1–N8 拒绝 + H pre-commit 接线）"
+# H2 CI 形态回归：全新检出没有本地 core.hooksPath（该配置不入库），解析必须回落到
+# 已提交布局，否则 spec 在 CI 上假红。夹具是一个只有已提交布局、没有本地配置的临时仓。
+h2="$TMPDIR_SPEC/hook-dir-ci"
+mkdir -p "$h2/$HOOK_DIR"
+( cd "$h2" && git init -q )
+cp "$ROOT/$HOOK_DIR/pre-commit" "$h2/$HOOK_DIR/pre-commit"
+if [ -n "$( ( cd "$h2" && git config --get core.hooksPath ) 2>/dev/null || true )" ]; then
+  fail "H2 夹具意外带入 core.hooksPath，无法复现 CI 形态"
+fi
+H2_DIR=$(resolve_hook_dir "$h2")
+[ -f "$h2/$H2_DIR/pre-commit" ] \
+  || fail "H2 无本地 hooksPath（CI 全新检出形态）时未回落到已提交布局（解析出 $H2_DIR）"
+
+echo "backlog-gate.spec: PASS（P1–P3 放行 + N1–N8 拒绝 + H pre-commit 接线 + H2 CI 形态）"
 exit 0
