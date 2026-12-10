@@ -152,7 +152,7 @@ metadata:
   name: pony-sentry-public-agent
   namespace: pony-sentry
   annotations:
-    cert-manager.io/cluster-issuer: letsencrypt-prod
+    # TLS 证书由 pony-sentry-public-ingest 统一签发并复用同一 secretName，避免 cert-manager 所有权冲突
     traefik.ingress.kubernetes.io/router.entrypoints: web,websecure
     traefik.ingress.kubernetes.io/router.middlewares: >-
       pony-sentry-redirect-https@kubernetescrd,

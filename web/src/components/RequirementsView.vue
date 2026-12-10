@@ -166,15 +166,16 @@
         </div>
 
         <label class="block space-y-1">
-          <span class="text-[11px] font-mono text-stone-400">标题</span>
-          <Input v-model="createForm.title" required maxlength="240" placeholder="简明描述需求目标" />
+          <span class="text-[11px] font-mono text-stone-400">标题（最多 200 字）</span>
+          <Input v-model="createForm.title" required maxlength="200" placeholder="简明描述需求目标" />
         </label>
 
         <label class="block space-y-1">
-          <span class="text-[11px] font-mono text-stone-400">详细描述</span>
+          <span class="text-[11px] font-mono text-stone-400">详细描述（最多 4000 字）</span>
           <textarea
             v-model="createForm.description"
             rows="5"
+            maxlength="4000"
             class="w-full rounded-md bg-stone-950 border border-stone-800 px-3 py-2 text-xs text-stone-200 focus:outline-none focus:border-stone-600"
             placeholder="背景、验收标准、复现步骤等"
           ></textarea>
@@ -202,7 +203,7 @@
     >
       <div class="w-full max-w-2xl bg-[#110f0e] border-l border-stone-800 h-full p-5 flex flex-col shadow-2xl overflow-y-auto space-y-4">
         <div class="flex items-start justify-between border-b border-stone-800 pb-3">
-          <div class="space-y-1.5">
+          <div class="space-y-1.5 min-w-0">
             <div class="flex flex-wrap items-center gap-1.5">
               <span class="font-mono text-xs text-stone-400">#{{ detail.requirement.seq_no }}</span>
               <Badge :variant="reqStatusVariant(detail.requirement.status)">{{ detail.requirement.status }}</Badge>
@@ -213,6 +214,7 @@
               </Badge>
             </div>
             <h2 class="text-sm font-semibold text-stone-100 break-words">{{ detail.requirement.title }}</h2>
+            <div class="text-[10px] font-mono text-stone-500 select-all">ID: {{ detail.requirement.id }}</div>
           </div>
           <Button variant="ghost" size="sm" @click="detail = null">关闭</Button>
         </div>
@@ -257,13 +259,23 @@
           <Input
             v-if="patchForm.status === 'rejected'"
             v-model="patchForm.discard_reason"
+            required
             placeholder="拒绝原因（必填）"
           />
-          <Input
-            v-if="patchForm.status === 'duplicate'"
-            v-model="patchForm.duplicate_of_id"
-            placeholder="重复目标需求 ID（必填，同项目）"
-          />
+
+          <div v-if="patchForm.status === 'duplicate'" class="space-y-1.5">
+            <Select v-model="patchForm.duplicate_of_id" class="w-full" aria-label="选择重复的目标需求">
+              <option value="">选择同项目主需求（必填）…</option>
+              <option v-for="cand in duplicateCandidates" :key="cand.id" :value="cand.id">
+                #{{ cand.seq_no }} {{ cand.title }}
+              </option>
+            </Select>
+            <Input
+              v-model="patchForm.duplicate_of_id"
+              placeholder="或手动粘贴同项目目标需求 ID"
+            />
+          </div>
+
           <Input v-model="patchForm.backlog_ref" placeholder="关联 PR / Issue / Backlog 引用（可选）" />
           <Input v-model="patchForm.note" placeholder="变更备注（可选）" />
 
@@ -295,6 +307,7 @@
             </div>
           </div>
 
+          <p v-if="commentError" class="text-xs text-red-300">{{ commentError }}</p>
           <form class="flex gap-2 pt-1" @submit.prevent="submitComment">
             <Input v-model="commentText" placeholder="添加评论 / 跟进记录…" class="flex-1" />
             <Button type="submit" variant="secondary" size="sm" :disabled="!commentText.trim() || commentPending">
@@ -314,7 +327,7 @@ import Badge from '@/components/ui/Badge.vue'
 import Card from '@/components/ui/Card.vue'
 import Input from '@/components/ui/Input.vue'
 import Select from '@/components/ui/Select.vue'
-import { allowedNextStatuses } from '@/lib/safeUrl'
+import { allowedNextStatuses, normalizeListPayload } from '@/lib/safeUrl'
 
 const props = defineProps({
   apiFetchJson: { type: Function, required: true },
@@ -348,8 +361,12 @@ const patchForm = ref({ status: '', priority: '', discard_reason: '', duplicate_
 
 const commentText = ref('')
 const commentPending = ref(false)
+const commentError = ref('')
 
 const nextStatuses = computed(() => (detail.value ? allowedNextStatuses(detail.value.requirement.status) : []))
+const duplicateCandidates = computed(() =>
+  detail.value ? items.value.filter((r) => r.id !== detail.value.requirement.id) : [],
+)
 
 const reqStatusVariant = (st) => {
   switch (st) {
@@ -381,8 +398,8 @@ async function fetchRequirements() {
     const qs = params.toString()
     const url = `/api/v1/workspaces/${encodeURIComponent(props.activeWorkspace)}/requirements${qs ? `?${qs}` : ''}`
     const data = await props.apiFetchJson(url)
-    items.value = data.items || []
-    total.value = data.total || 0
+    items.value = normalizeListPayload(data)
+    total.value = typeof data?.total === 'number' ? data.total : items.value.length
   } catch (e) {
     errorMsg.value = `加载需求失败：${e.message || e}`
   } finally {
@@ -436,6 +453,7 @@ async function openDetailById(reqId) {
       note: '',
     }
     patchError.value = ''
+    commentError.value = ''
   } catch (e) {
     errorMsg.value = `加载详情失败：${e.message || e}`
   }
@@ -447,19 +465,33 @@ async function openDetail(req) {
 
 async function submitPatch() {
   if (!detail.value || !props.activeWorkspace) return
-  patchPending.value = true
   patchError.value = ''
-  try {
-    const body = {}
-    if (patchForm.value.status) body.status = patchForm.value.status
-    if (patchForm.value.priority) body.priority = patchForm.value.priority
-    if (patchForm.value.status === 'rejected') body.discard_reason = patchForm.value.discard_reason
-    if (patchForm.value.status === 'duplicate') body.duplicate_of_id = patchForm.value.duplicate_of_id
-    if (patchForm.value.backlog_ref !== (detail.value.requirement.backlog_ref || '')) {
-      body.backlog_ref = patchForm.value.backlog_ref || null
-    }
-    if (patchForm.value.note.trim()) body.note = patchForm.value.note.trim()
+  if (patchForm.value.status === 'rejected' && !patchForm.value.discard_reason.trim()) {
+    patchError.value = '标记为 rejected 时必须填写拒绝原因'
+    return
+  }
+  if (patchForm.value.status === 'duplicate' && !patchForm.value.duplicate_of_id.trim()) {
+    patchError.value = '标记为 duplicate 时必须选择或填写同项目目标需求 ID'
+    return
+  }
 
+  const body = {}
+  if (patchForm.value.status) body.status = patchForm.value.status
+  if (patchForm.value.priority) body.priority = patchForm.value.priority
+  if (patchForm.value.status === 'rejected') body.discard_reason = patchForm.value.discard_reason.trim()
+  if (patchForm.value.status === 'duplicate') body.duplicate_of_id = patchForm.value.duplicate_of_id.trim()
+  if (patchForm.value.backlog_ref !== (detail.value.requirement.backlog_ref || '')) {
+    body.backlog_ref = patchForm.value.backlog_ref.trim() || null
+  }
+  if (patchForm.value.note.trim()) body.note = patchForm.value.note.trim()
+
+  if (Object.keys(body).length === 0) {
+    patchError.value = '请至少修改一项后再保存'
+    return
+  }
+
+  patchPending.value = true
+  try {
     const reqId = detail.value.requirement.id
     await props.apiFetchJson(
       `/api/v1/workspaces/${encodeURIComponent(props.activeWorkspace)}/requirements/${encodeURIComponent(reqId)}`,
@@ -476,6 +508,7 @@ async function submitPatch() {
 async function submitComment() {
   if (!detail.value || !props.activeWorkspace || !commentText.value.trim()) return
   commentPending.value = true
+  commentError.value = ''
   try {
     const reqId = detail.value.requirement.id
     await props.apiFetchJson(
@@ -489,7 +522,7 @@ async function submitComment() {
     commentText.value = ''
     await openDetailById(reqId)
   } catch (e) {
-    patchError.value = `发送失败：${e.message || e}`
+    commentError.value = `发送失败：${e.message || e}`
   } finally {
     commentPending.value = false
   }

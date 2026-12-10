@@ -39,11 +39,11 @@
             <p v-if="ws.description" class="text-xs text-stone-400 mt-1">{{ ws.description }}</p>
             <a
               v-if="ws.repo_url && isSafeHttpUrl(ws.repo_url)"
-              :href="ws.repo_url"
+              :href="ws.repo_url.trim()"
               target="_blank"
               rel="noopener noreferrer"
               class="text-[11px] font-mono text-sky-400 hover:underline mt-1 inline-block truncate max-w-full"
-            >{{ ws.repo_url }}</a>
+            >{{ ws.repo_url.trim() }}</a>
           </div>
           <div class="flex items-center gap-1.5 shrink-0">
             <Button variant="secondary" size="sm" @click="$emit('openRequirements', ws.slug)">需求池</Button>
@@ -60,7 +60,7 @@
           <h3 class="text-sm font-semibold text-stone-100">项目 Token 管理 · <span class="font-mono">{{ tokenWorkspace }}</span></h3>
           <p class="text-xs text-stone-400">明文 Token 仅在签发瞬间展示一次，服务端仅保存 SHA-256 哈希。</p>
         </div>
-        <Button variant="ghost" size="sm" @click="tokenWorkspace = ''">关闭</Button>
+        <Button variant="ghost" size="sm" @click="closeTokenPanel">关闭</Button>
       </div>
 
       <!-- 签发新 Token -->
@@ -138,12 +138,12 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { ref, onUnmounted } from 'vue'
 import Button from '@/components/ui/Button.vue'
 import Badge from '@/components/ui/Badge.vue'
 import Card from '@/components/ui/Card.vue'
 import Input from '@/components/ui/Input.vue'
-import { isSafeHttpUrl } from '@/lib/safeUrl'
+import { isSafeHttpUrl, normalizeListPayload } from '@/lib/safeUrl'
 
 const ALL_SCOPES = ['read', 'write', 'triage', 'issues:read']
 
@@ -198,16 +198,23 @@ async function createWorkspace() {
 }
 
 async function selectTokenWorkspace(slug) {
+  closeMintedModal()
   tokenWorkspace.value = slug
   tokenError.value = ''
   await loadTokens()
+}
+
+function closeTokenPanel() {
+  closeMintedModal()
+  tokenWorkspace.value = ''
+  tokens.value = []
 }
 
 async function loadTokens() {
   if (!tokenWorkspace.value) return
   try {
     const data = await props.apiFetchJson(`/api/v1/workspaces/${encodeURIComponent(tokenWorkspace.value)}/tokens`)
-    tokens.value = data.items || []
+    tokens.value = normalizeListPayload(data)
   } catch (e) {
     tokenError.value = `加载 Token 失败（需要静态 ADMIN_TOKEN 或手动登录会话）：${e.message || e}`
     tokens.value = []
@@ -269,4 +276,8 @@ function closeMintedModal() {
   mintedSecret.value = ''
   copied.value = false
 }
+
+onUnmounted(() => {
+  closeMintedModal()
+})
 </script>

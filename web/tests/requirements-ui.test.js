@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { isSafeHttpUrl, allowedNextStatuses } from '../src/lib/safeUrl.js'
+import { isSafeHttpUrl, allowedNextStatuses, normalizeListPayload } from '../src/lib/safeUrl.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const srcDir = path.resolve(__dirname, '../src')
@@ -28,12 +28,22 @@ test('isSafeHttpUrl allows http/https and rejects XSS schemes', () => {
   assert.equal(isSafeHttpUrl(null), false)
 })
 
-test('allowedNextStatuses matches frozen 7-state transition matrix', () => {
+test('normalizeListPayload handles both bare JSON arrays and { items } envelopes', () => {
+  assert.deepEqual(normalizeListPayload([{ slug: 'a' }]), [{ slug: 'a' }])
+  assert.deepEqual(normalizeListPayload({ items: [{ id: '1' }], total: 1 }), [{ id: '1' }])
+  assert.deepEqual(normalizeListPayload(null), [])
+  assert.deepEqual(normalizeListPayload({}), [])
+})
+
+test('allowedNextStatuses exhaustively matches crates/core/src/requirements.rs', () => {
+  assert.deepEqual(allowedNextStatuses('open'), ['triaging', 'planned', 'in_progress', 'resolved', 'rejected', 'duplicate'])
+  assert.deepEqual(allowedNextStatuses('triaging'), ['open', 'planned', 'in_progress', 'resolved', 'rejected', 'duplicate'])
+  assert.deepEqual(allowedNextStatuses('planned'), ['open', 'triaging', 'in_progress', 'resolved', 'rejected', 'duplicate'])
+  assert.deepEqual(allowedNextStatuses('in_progress'), ['planned', 'resolved', 'rejected', 'duplicate'])
   assert.deepEqual(allowedNextStatuses('resolved'), ['open'])
   assert.deepEqual(allowedNextStatuses('rejected'), ['open'])
   assert.deepEqual(allowedNextStatuses('duplicate'), ['open'])
-  assert.ok(allowedNextStatuses('open').includes('planned'))
-  assert.ok(allowedNextStatuses('in_progress').includes('resolved'))
+  assert.deepEqual(allowedNextStatuses('unknown'), [])
 })
 
 test('no Vue component uses v-html (XSS defense for untrusted requirements)', () => {

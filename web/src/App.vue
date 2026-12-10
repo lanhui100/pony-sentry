@@ -535,7 +535,7 @@
 
       <!-- 视图 2：需求池 -->
       <RequirementsView
-        v-if="currentView === 'requirements'"
+        v-if="!authRequired && currentView === 'requirements'"
         ref="requirementsViewRef"
         :api-fetch-json="apiFetchJson"
         :workspaces="workspaces"
@@ -547,7 +547,7 @@
 
       <!-- 视图 3：项目工作区与 Token 管理 -->
       <WorkspacesView
-        v-if="currentView === 'workspaces'"
+        v-if="!authRequired && currentView === 'workspaces'"
         :api-fetch-json="apiFetchJson"
         :workspaces="workspaces"
         :format-date="formatDate"
@@ -573,6 +573,7 @@ import Skeleton from '@/components/ui/Skeleton.vue'
 import RequirementsView from '@/components/RequirementsView.vue'
 import WorkspacesView from '@/components/WorkspacesView.vue'
 import { classifyLoadFailure, loadFailureDetail } from '@/lib/loadError'
+import { normalizeListPayload } from '@/lib/safeUrl'
 import { API_TIMEOUT_MS } from '@/lib/apiTimeout'
 
 const currentView = ref('issues')
@@ -872,6 +873,9 @@ async function logout() {
   if (selected.value) closeIssueDrawer()
   issues.value = []
   projects.value = []
+  workspaces.value = []
+  activeWorkspace.value = ''
+  focusRequirementId.value = ''
   initialLoading.value = true
   loginToken.value = ''
   loginError.value = ''
@@ -1028,7 +1032,7 @@ const fetchProjects = async () => {
 const fetchWorkspaces = async () => {
   try {
     const data = await apiFetchJson('/api/v1/workspaces', { refreshScope: true })
-    workspaces.value = data.items || []
+    workspaces.value = normalizeListPayload(data)
     if (!activeWorkspace.value && workspaces.value.length > 0) {
       activeWorkspace.value = workspaces.value[0].slug
     }
