@@ -107,7 +107,10 @@ async fn requirement_state_machine_validation_and_reopen_hygiene() {
 
     assert_eq!(r1.seq_no, 1);
     assert_eq!(r1.title, "Dark mode");
-    assert_eq!(r1.risk_flags, vec!["suspected_prompt_injection".to_string()]);
+    assert_eq!(
+        r1.risk_flags,
+        vec!["suspected_prompt_injection".to_string()]
+    );
 
     let r2 = repo
         .create_requirement(CreateRequirementInput {
@@ -481,7 +484,10 @@ async fn reopen_clears_ai_triage_and_non_duplicate_rejects_duplicate_of_id_and_3
         )
         .await
         .unwrap_err();
-    assert!(matches!(cycle_err, RepositoryError::Validation(_)), "got {cycle_err:?}");
+    assert!(
+        matches!(cycle_err, RepositoryError::Validation(_)),
+        "got {cycle_err:?}"
+    );
 
     // Reopen must clear ai_decision and ai_summary as well as discard_reason
     repo.update_requirement(
@@ -516,9 +522,9 @@ async fn reopen_clears_ai_triage_and_non_duplicate_rejects_duplicate_of_id_and_3
 
 #[tokio::test]
 async fn concurrent_create_requirement_allocates_contiguous_seq_no() {
-    let repo = std::sync::Arc::new(
-        SqliteIssueRepository::new(create_pool("sqlite::memory:").await.unwrap()),
-    );
+    let repo = std::sync::Arc::new(SqliteIssueRepository::new(
+        create_pool("sqlite::memory:").await.unwrap(),
+    ));
     repo.migrate().await.unwrap();
     repo.create_workspace(CreateWorkspaceInput {
         slug: "conc".to_string(),

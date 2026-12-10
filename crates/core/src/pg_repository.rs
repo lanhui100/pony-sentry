@@ -120,11 +120,8 @@ impl PgIssueRepository {
                             report.indexes_skipped += 1;
                             continue;
                         }
-                        let concurrent = statement.replacen(
-                            "CREATE INDEX",
-                            "CREATE INDEX CONCURRENTLY",
-                            1,
-                        );
+                        let concurrent =
+                            statement.replacen("CREATE INDEX", "CREATE INDEX CONCURRENTLY", 1);
                         match sqlx::query(&concurrent).execute(&self.pool).await {
                             Ok(_) => report.indexes_created += 1,
                             Err(error) => {
@@ -134,8 +131,7 @@ impl PgIssueRepository {
                                     error = %error,
                                     "CREATE INDEX CONCURRENTLY 失败，清理后重试一次"
                                 );
-                                let drop_sql =
-                                    format!("DROP INDEX CONCURRENTLY IF EXISTS {index}");
+                                let drop_sql = format!("DROP INDEX CONCURRENTLY IF EXISTS {index}");
                                 let _ = sqlx::query(&drop_sql).execute(&self.pool).await;
                                 sqlx::query(&concurrent).execute(&self.pool).await?;
                                 report.indexes_created += 1;
@@ -590,7 +586,8 @@ impl IssueRepository for PgIssueRepository {
 
     async fn list_issues(&self, filter: IssueFilter) -> Result<Vec<Issue>, RepositoryError> {
         // 过滤子句与 `count_issues` / stats 聚合共用同一构造器（`C3.3` 要求「同 WHERE」）。
-        let clause = crate::repository::issue_filter_clause(&filter, "", |index| format!("${index}"));
+        let clause =
+            crate::repository::issue_filter_clause(&filter, "", |index| format!("${index}"));
         let limit = filter.limit.unwrap_or(50).clamp(1, 100);
         let offset = filter.offset.unwrap_or(0).max(0);
         let sql = format!(
@@ -603,11 +600,7 @@ impl IssueRepository for PgIssueRepository {
         for bind in clause.binds {
             query = query.bind(bind);
         }
-        let rows = query
-            .bind(limit)
-            .bind(offset)
-            .fetch_all(&self.pool)
-            .await?;
+        let rows = query.bind(limit).bind(offset).fetch_all(&self.pool).await?;
         Ok(rows.iter().map(issue_from_row).collect())
     }
 
@@ -855,9 +848,15 @@ impl IssueRepository for PgIssueRepository {
 #[async_trait]
 impl IssueGovernanceRepository for PgIssueRepository {
     async fn count_issues(&self, filter: IssueFilter) -> Result<i64, RepositoryError> {
-        let clause = crate::repository::issue_filter_clause(&filter, "", |index| format!("${index}"));
-        pg_scalar(&self.pool, &format!("SELECT COUNT(*) AS n FROM issues{}", clause.clause), &clause.binds, None)
-            .await
+        let clause =
+            crate::repository::issue_filter_clause(&filter, "", |index| format!("${index}"));
+        pg_scalar(
+            &self.pool,
+            &format!("SELECT COUNT(*) AS n FROM issues{}", clause.clause),
+            &clause.binds,
+            None,
+        )
+        .await
     }
 
     async fn archive_issue(
@@ -867,14 +866,13 @@ impl IssueGovernanceRepository for PgIssueRepository {
     ) -> Result<Issue, RepositoryError> {
         // 幂等（C2.3）：已归档 → `archived_at` 不变（COALESCE 保留原值）；
         // `archive_restored_at` 不被覆盖（`amend v1.1 A-1`）。
-        let affected = sqlx::query(
-            "UPDATE issues SET archived_at = COALESCE(archived_at, $2) WHERE id = $1",
-        )
-        .bind(id)
-        .bind(to_micros(archived_at))
-        .execute(&self.pool)
-        .await?
-        .rows_affected();
+        let affected =
+            sqlx::query("UPDATE issues SET archived_at = COALESCE(archived_at, $2) WHERE id = $1")
+                .bind(id)
+                .bind(to_micros(archived_at))
+                .execute(&self.pool)
+                .await?
+                .rows_affected();
         if affected == 0 {
             return Err(RepositoryError::NotFound(id.to_string()));
         }
@@ -939,10 +937,11 @@ impl IssueGovernanceRepository for PgIssueRepository {
             Some(ids) => {
                 outcome.matched = ids.len() as i64;
                 let mut tx = self.pool.begin().await?;
-                let rows = sqlx::query("SELECT id, status, archived_at FROM issues WHERE id = ANY($1)")
-                    .bind(&ids)
-                    .fetch_all(&mut *tx)
-                    .await?;
+                let rows =
+                    sqlx::query("SELECT id, status, archived_at FROM issues WHERE id = ANY($1)")
+                        .bind(&ids)
+                        .fetch_all(&mut *tx)
+                        .await?;
                 let mut found: HashMap<String, (String, bool)> = HashMap::with_capacity(rows.len());
                 for row in &rows {
                     found.insert(
@@ -1096,11 +1095,15 @@ impl IssueGovernanceRepository for PgIssueRepository {
         Ok(row.get::<i64, _>("n"))
     }
 
-    async fn issue_stats(&self, query: &IssueStatsQuery) -> Result<IssueStatsResponse, RepositoryError> {
+    async fn issue_stats(
+        &self,
+        query: &IssueStatsQuery,
+    ) -> Result<IssueStatsResponse, RepositoryError> {
         let now = to_micros(Utc::now());
         let scope = crate::repository::stats_scope(query, now);
         // ---- issues 口径（受 project/environment/level/include_archived；**不受** from/to，C5.0）----
-        let clause = crate::repository::issue_filter_clause(&scope.filter, "", |index| format!("${index}"));
+        let clause =
+            crate::repository::issue_filter_clause(&scope.filter, "", |index| format!("${index}"));
         let total = pg_scalar(
             &self.pool,
             &format!("SELECT COUNT(*) AS n FROM issues{}", clause.clause),
@@ -1151,7 +1154,9 @@ impl IssueGovernanceRepository for PgIssueRepository {
         .await?;
 
         // ---- events 行口径（受 from/to；include_archived=false 时只计未归档 issue 的行，C5.0）----
-        let row_clause = crate::repository::issue_filter_clause(&scope.filter, "i.", |index| format!("${index}"));
+        let row_clause = crate::repository::issue_filter_clause(&scope.filter, "i.", |index| {
+            format!("${index}")
+        });
         let time_where = format!(
             " AND e.created_at >= ${} AND e.created_at <= ${}",
             row_clause.binds.len() + 1,
@@ -1171,7 +1176,9 @@ impl IssueGovernanceRepository for PgIssueRepository {
         .await?;
         let ev_by_level = pg_grouped(
             &self.pool,
-            &format!("SELECT COALESCE(e.level, 'unknown') AS k, COUNT(*) AS n{row_from} GROUP BY 1"),
+            &format!(
+                "SELECT COALESCE(e.level, 'unknown') AS k, COUNT(*) AS n{row_from} GROUP BY 1"
+            ),
             &row_clause.binds,
             window,
         )
@@ -1187,7 +1194,9 @@ impl IssueGovernanceRepository for PgIssueRepository {
         .await?;
         let ev_by_release = pg_grouped(
             &self.pool,
-            &format!("SELECT COALESCE(e.release, 'unknown') AS k, COUNT(*) AS n{row_from} GROUP BY 1"),
+            &format!(
+                "SELECT COALESCE(e.release, 'unknown') AS k, COUNT(*) AS n{row_from} GROUP BY 1"
+            ),
             &row_clause.binds,
             window,
         )
@@ -1363,7 +1372,11 @@ impl IssueGovernanceRepository for PgIssueRepository {
         for row in &series_rows {
             day_sums.insert(
                 row.get::<String, _>("k"),
-                (row.get("received"), row.get("accepted"), row.get("suppressed")),
+                (
+                    row.get("received"),
+                    row.get("accepted"),
+                    row.get("suppressed"),
+                ),
             );
         }
         let mut series: Vec<IngestGovernanceSeriesPoint> = Vec::new();
@@ -1495,6 +1508,11 @@ fn pg_bucket_prefix(column: &str, bucket: StatsBucket) -> String {
 /// 把 SQL 产出的桶前缀归一为 `series[].bucket` 键（补齐 hour 桶的 `:00:00Z` 后缀）。
 fn rekey_buckets(raw: BTreeMap<String, i64>, bucket: StatsBucket) -> BTreeMap<String, i64> {
     raw.into_iter()
-        .map(|(prefix, count)| (crate::repository::bucket_key_from_prefix(&prefix, bucket), count))
+        .map(|(prefix, count)| {
+            (
+                crate::repository::bucket_key_from_prefix(&prefix, bucket),
+                count,
+            )
+        })
         .collect()
 }

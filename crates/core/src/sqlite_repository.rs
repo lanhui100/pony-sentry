@@ -82,9 +82,9 @@ impl SqliteIssueRepository {
         //    半迁移库（只有一列）可自愈；
         //  - `CREATE TABLE/INDEX IF NOT EXISTS` 自身幂等，每次启动都执行。
         // 语句来源统一取自迁移文件本身，避免「文件 vs 代码」双份真相漂移。
-        for statement in split_sql_statements(include_str!(
-            "../../../migrations/0007_issue_archive.sql"
-        )) {
+        for statement in
+            split_sql_statements(include_str!("../../../migrations/0007_issue_archive.sql"))
+        {
             if statement.to_ascii_uppercase().starts_with("ALTER TABLE") {
                 match add_column_target(&statement) {
                     Some((table, column)) => {
@@ -537,11 +537,7 @@ impl IssueRepository for SqliteIssueRepository {
         for bind in clause.binds {
             query = query.bind(bind);
         }
-        let rows = query
-            .bind(limit)
-            .bind(offset)
-            .fetch_all(&self.pool)
-            .await?;
+        let rows = query.bind(limit).bind(offset).fetch_all(&self.pool).await?;
         Ok(rows.iter().map(issue_from_row).collect())
     }
 
@@ -803,14 +799,13 @@ impl IssueGovernanceRepository for SqliteIssueRepository {
     ) -> Result<Issue, RepositoryError> {
         // 幂等（C2.3）：已归档 → `archived_at` 不变（COALESCE 保留原值）；
         // `archive_restored_at` 不被覆盖（`amend v1.1 A-1`）。
-        let affected = sqlx::query(
-            "UPDATE issues SET archived_at = COALESCE(archived_at, ?) WHERE id = ?",
-        )
-        .bind(archived_at.to_rfc3339())
-        .bind(id)
-        .execute(&self.pool)
-        .await?
-        .rows_affected();
+        let affected =
+            sqlx::query("UPDATE issues SET archived_at = COALESCE(archived_at, ?) WHERE id = ?")
+                .bind(archived_at.to_rfc3339())
+                .bind(id)
+                .execute(&self.pool)
+                .await?
+                .rows_affected();
         if affected == 0 {
             return Err(RepositoryError::NotFound(id.to_string()));
         }
@@ -819,13 +814,14 @@ impl IssueGovernanceRepository for SqliteIssueRepository {
 
     async fn unarchive_issue(&self, id: &str) -> Result<Issue, RepositoryError> {
         // 同语句写 `archived_at = NULL` + `archive_restored_at = now`（`amend v1.1 A-1`）。
-        let affected =
-            sqlx::query("UPDATE issues SET archived_at = NULL, archive_restored_at = ? WHERE id = ?")
-                .bind(Utc::now().to_rfc3339())
-                .bind(id)
-                .execute(&self.pool)
-                .await?
-                .rows_affected();
+        let affected = sqlx::query(
+            "UPDATE issues SET archived_at = NULL, archive_restored_at = ? WHERE id = ?",
+        )
+        .bind(Utc::now().to_rfc3339())
+        .bind(id)
+        .execute(&self.pool)
+        .await?
+        .rows_affected();
         if affected == 0 {
             return Err(RepositoryError::NotFound(id.to_string()));
         }
@@ -1032,7 +1028,9 @@ impl IssueGovernanceRepository for SqliteIssueRepository {
                 " AND (created_at {comparator} ? OR (created_at = ? AND id {comparator} ?))"
             ));
         }
-        sql.push_str(&format!(" ORDER BY created_at {direction}, id {direction} LIMIT ?"));
+        sql.push_str(&format!(
+            " ORDER BY created_at {direction}, id {direction} LIMIT ?"
+        ));
         let mut query = sqlx::query(&sql).bind(issue_id);
         if let (Some(at), Some(payload)) = (cursor_at, cursor.as_ref()) {
             // 匿名 `?` 逐位绑定：`created_at < ?` 与 `created_at = ?` 是**两个**占位符，
@@ -1051,7 +1049,10 @@ impl IssueGovernanceRepository for SqliteIssueRepository {
         Ok(row.get::<i64, _>("n"))
     }
 
-    async fn issue_stats(&self, query: &IssueStatsQuery) -> Result<IssueStatsResponse, RepositoryError> {
+    async fn issue_stats(
+        &self,
+        query: &IssueStatsQuery,
+    ) -> Result<IssueStatsResponse, RepositoryError> {
         let scope = crate::repository::stats_scope(query, Utc::now());
         // ---- issues 口径（受 project/environment/level/include_archived；**不受** from/to，C5.0）----
         let clause = crate::repository::issue_filter_clause(&scope.filter, "", |_| "?".to_string());
@@ -1100,7 +1101,8 @@ impl IssueGovernanceRepository for SqliteIssueRepository {
         .await?;
 
         // ---- events 行口径（受 from/to；include_archived=false 时只计未归档 issue 的行）----
-        let row_clause = crate::repository::issue_filter_clause(&scope.filter, "i.", |_| "?".to_string());
+        let row_clause =
+            crate::repository::issue_filter_clause(&scope.filter, "i.", |_| "?".to_string());
         let row_from = format!(
             " FROM events e JOIN issues i ON i.id = e.issue_id{} \
              AND e.created_at >= ? AND e.created_at <= ?",
@@ -1117,7 +1119,9 @@ impl IssueGovernanceRepository for SqliteIssueRepository {
         .await?;
         let ev_by_level = sqlite_grouped(
             &self.pool,
-            &format!("SELECT COALESCE(e.level, 'unknown') AS k, COUNT(*) AS n{row_from} GROUP BY 1"),
+            &format!(
+                "SELECT COALESCE(e.level, 'unknown') AS k, COUNT(*) AS n{row_from} GROUP BY 1"
+            ),
             &row_binds,
         )
         .await?;
@@ -1304,7 +1308,11 @@ impl IssueGovernanceRepository for SqliteIssueRepository {
         for row in query_handle.fetch_all(&self.pool).await? {
             day_sums.insert(
                 row.get::<String, _>("k"),
-                (row.get("received"), row.get("accepted"), row.get("suppressed")),
+                (
+                    row.get("received"),
+                    row.get("accepted"),
+                    row.get("suppressed"),
+                ),
             );
         }
         let mut series: Vec<IngestGovernanceSeriesPoint> = Vec::new();

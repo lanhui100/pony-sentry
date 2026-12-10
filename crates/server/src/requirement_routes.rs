@@ -3,10 +3,10 @@ use crate::session::SessionOrigin;
 use axum::{
     body::Body,
     extract::{rejection::JsonRejection, DefaultBodyLimit, Extension, Path, Query, State},
+    handler::Handler,
     http::{header, HeaderMap, HeaderValue, Request, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    handler::Handler,
     routing::{delete, get, post},
     Json, Router,
 };
@@ -30,7 +30,9 @@ const LAST_USED_THROTTLE_MINUTES: i64 = 15;
 #[derive(Clone)]
 pub struct AuthenticatedProjectToken(pub TokenAuthRecord);
 
-fn require_strict_admin(cred: Option<&Extension<AdminCredential>>) -> Result<(), (StatusCode, &'static str)> {
+fn require_strict_admin(
+    cred: Option<&Extension<AdminCredential>>,
+) -> Result<(), (StatusCode, &'static str)> {
     match cred.map(|Extension(c)| *c) {
         Some(AdminCredential::StaticAdmin)
         | Some(AdminCredential::SessionCookie(SessionOrigin::Manual))
@@ -173,9 +175,12 @@ where
     Deserialize::deserialize(deserializer).map(Some)
 }
 
-fn parse_filter(slug: &str, q: &ListRequirementsQuery) -> Result<RequirementFilter, (StatusCode, &'static str)> {
-    let valid_slug = validate_project_slug(slug)
-        .map_err(|_| (StatusCode::BAD_REQUEST, "Bad request"))?;
+fn parse_filter(
+    slug: &str,
+    q: &ListRequirementsQuery,
+) -> Result<RequirementFilter, (StatusCode, &'static str)> {
+    let valid_slug =
+        validate_project_slug(slug).map_err(|_| (StatusCode::BAD_REQUEST, "Bad request"))?;
     let status = match q.status.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(raw) => Some(
             raw.parse::<RequirementStatus>()
@@ -190,7 +195,12 @@ fn parse_filter(slug: &str, q: &ListRequirementsQuery) -> Result<RequirementFilt
         ),
         None => None,
     };
-    let priority = match q.priority.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let priority = match q
+        .priority
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         Some(raw) => Some(
             raw.parse::<RequirementPriority>()
                 .map_err(|_| (StatusCode::BAD_REQUEST, "Bad request"))?,
@@ -241,15 +251,13 @@ pub fn admin_workspace_routes() -> Router<AppState> {
     Router::new()
         .route(
             "/api/v1/workspaces",
-            get(handle_list_workspaces).post(
-                handle_create_workspace.layer(DefaultBodyLimit::max(REQUIREMENT_BODY_LIMIT)),
-            ),
+            get(handle_list_workspaces)
+                .post(handle_create_workspace.layer(DefaultBodyLimit::max(REQUIREMENT_BODY_LIMIT))),
         )
         .route(
             "/api/v1/workspaces/:slug/tokens",
-            get(handle_list_tokens).post(
-                handle_create_token.layer(DefaultBodyLimit::max(REQUIREMENT_BODY_LIMIT)),
-            ),
+            get(handle_list_tokens)
+                .post(handle_create_token.layer(DefaultBodyLimit::max(REQUIREMENT_BODY_LIMIT))),
         )
         .route(
             "/api/v1/workspaces/:slug/tokens/:token_id",
@@ -271,9 +279,7 @@ pub fn admin_workspace_routes() -> Router<AppState> {
         )
         .route(
             "/api/v1/workspaces/:slug/requirements/:id/events",
-            post(
-                handle_admin_add_event.layer(DefaultBodyLimit::max(REQUIREMENT_BODY_LIMIT)),
-            ),
+            post(handle_admin_add_event.layer(DefaultBodyLimit::max(REQUIREMENT_BODY_LIMIT))),
         )
         .route(
             "/api/v1/issues/:id/promote",
@@ -358,10 +364,8 @@ async fn handle_create_token(
     {
         Ok(created) => {
             let mut resp = (StatusCode::CREATED, Json(created)).into_response();
-            resp.headers_mut().insert(
-                header::CACHE_CONTROL,
-                HeaderValue::from_static("no-store"),
-            );
+            resp.headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             resp
         }
         Err(e) => map_repo_err("create_project_token", e),
@@ -380,7 +384,11 @@ async fn handle_revoke_token(
         Ok(s) => s,
         Err(_) => return (StatusCode::BAD_REQUEST, "Bad request").into_response(),
     };
-    match state.repo.revoke_project_token(&valid_slug, &token_id).await {
+    match state
+        .repo
+        .revoke_project_token(&valid_slug, &token_id)
+        .await
+    {
         Ok(rec) => Json(rec).into_response(),
         Err(e) => map_repo_err("revoke_project_token", e),
     }
@@ -657,8 +665,8 @@ fn verify_project_and_scope(
     slug: &str,
     allowed_scopes: &[TokenScope],
 ) -> Result<String, (StatusCode, &'static str)> {
-    let valid_slug = validate_project_slug(slug)
-        .map_err(|_| (StatusCode::BAD_REQUEST, "Bad request"))?;
+    let valid_slug =
+        validate_project_slug(slug).map_err(|_| (StatusCode::BAD_REQUEST, "Bad request"))?;
     if token.project_slug != valid_slug {
         return Err((StatusCode::FORBIDDEN, "Forbidden"));
     }
@@ -674,7 +682,9 @@ async fn handle_agent_list_requirements(
     Path(slug): Path<String>,
     Query(query): Query<ListRequirementsQuery>,
 ) -> Response {
-    if let Err(resp) = verify_project_and_scope(&token, &slug, &[TokenScope::Read, TokenScope::Triage]) {
+    if let Err(resp) =
+        verify_project_and_scope(&token, &slug, &[TokenScope::Read, TokenScope::Triage])
+    {
         return resp.into_response();
     }
     let filter = match parse_filter(&slug, &query) {
@@ -735,7 +745,13 @@ async fn handle_agent_create_requirement(
         } else {
             TrustLevel::TrustedInternal
         };
-        (src, trust, req.priority, req.linked_issue_id, ActorType::Agent)
+        (
+            src,
+            trust,
+            req.priority,
+            req.linked_issue_id,
+            ActorType::Agent,
+        )
     } else {
         // External `write` token: unconditionally force ProductUser + UntrustedExternal, ignore priority & linked_issue_id
         (

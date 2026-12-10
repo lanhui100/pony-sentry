@@ -211,12 +211,9 @@ impl RequirementRepository for SqliteIssueRepository {
 
         match res {
             Ok(_) => self.get_workspace(&slug).await,
-            Err(sqlx::Error::Database(db_err)) if db_err.is_unique_violation() => {
-                Err(RepositoryError::Conflict(format!(
-                    "workspace already exists: {}",
-                    slug
-                )))
-            }
+            Err(sqlx::Error::Database(db_err)) if db_err.is_unique_violation() => Err(
+                RepositoryError::Conflict(format!("workspace already exists: {}", slug)),
+            ),
             Err(e) => Err(RepositoryError::Database(e)),
         }
     }
@@ -240,7 +237,8 @@ impl RequirementRepository for SqliteIssueRepository {
         &self,
         input: CreateProjectTokenInput,
     ) -> Result<CreatedProjectToken, RepositoryError> {
-        let slug = validate_project_slug(&input.project_slug).map_err(RepositoryError::Validation)?;
+        let slug =
+            validate_project_slug(&input.project_slug).map_err(RepositoryError::Validation)?;
         let _ = self.get_workspace(&slug).await?;
 
         let name = sanitize_text(input.name.trim(), MAX_TOKEN_NAME_LEN);
@@ -398,10 +396,7 @@ impl RequirementRepository for SqliteIssueRepository {
         Ok(rows.iter().map(requirement_from_row).collect())
     }
 
-    async fn count_requirements(
-        &self,
-        filter: RequirementFilter,
-    ) -> Result<i64, RepositoryError> {
+    async fn count_requirements(&self, filter: RequirementFilter) -> Result<i64, RepositoryError> {
         let (where_sql, binds) = build_requirement_where(&filter);
         let sql = format!("SELECT COUNT(*) AS cnt FROM requirements WHERE {where_sql}");
         let mut q = sqlx::query(&sql);
@@ -445,7 +440,8 @@ impl RequirementRepository for SqliteIssueRepository {
         &self,
         input: CreateRequirementInput,
     ) -> Result<Requirement, RepositoryError> {
-        let slug = validate_project_slug(&input.project_slug).map_err(RepositoryError::Validation)?;
+        let slug =
+            validate_project_slug(&input.project_slug).map_err(RepositoryError::Validation)?;
         let title = sanitize_text(input.title.trim(), MAX_TITLE_LEN);
         if title.is_empty() {
             return Err(RepositoryError::Validation(
@@ -893,12 +889,11 @@ impl RequirementRepository for SqliteIssueRepository {
                 "note cannot be empty".to_string(),
             ));
         }
-        let exists =
-            sqlx::query("SELECT 1 FROM requirements WHERE id = ? AND project_slug = ?")
-                .bind(requirement_id)
-                .bind(project_slug)
-                .fetch_optional(&self.pool)
-                .await?;
+        let exists = sqlx::query("SELECT 1 FROM requirements WHERE id = ? AND project_slug = ?")
+            .bind(requirement_id)
+            .bind(project_slug)
+            .fetch_optional(&self.pool)
+            .await?;
         if exists.is_none() {
             return Err(RepositoryError::NotFound(requirement_id.to_string()));
         }
@@ -945,7 +940,13 @@ impl RequirementRepository for SqliteIssueRepository {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .or_else(|| issue.project.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+            .or_else(|| {
+                issue
+                    .project
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
             .ok_or_else(|| {
                 RepositoryError::Validation(
                     "project_slug is required because issue has no project".to_string(),

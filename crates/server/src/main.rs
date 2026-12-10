@@ -208,10 +208,7 @@ fn spawn_issue_archive_job(repo: Arc<dyn IssueRepository>, config: IssueArchiveC
             // `C2.1`：只归档 `ignored`/`resolved`；`unresolved`/`in_progress`/`regression` 永不自动归档。
             let outcome = tokio::time::timeout(
                 ISSUE_ARCHIVE_OP_TIMEOUT,
-                repo.archive_stale_issues(
-                    cutoff,
-                    &[IssueStatus::Ignored, IssueStatus::Resolved],
-                ),
+                repo.archive_stale_issues(cutoff, &[IssueStatus::Ignored, IssueStatus::Resolved]),
             )
             .await;
             let succeeded = match outcome {
@@ -251,7 +248,11 @@ fn spawn_issue_archive_job(repo: Arc<dyn IssueRepository>, config: IssueArchiveC
             next_delay = if succeeded {
                 Duration::from_secs(config.interval_secs)
             } else {
-                Duration::from_secs(config.interval_secs.min(ISSUE_ARCHIVE_FAILURE_BACKOFF_CAP_SECS))
+                Duration::from_secs(
+                    config
+                        .interval_secs
+                        .min(ISSUE_ARCHIVE_FAILURE_BACKOFF_CAP_SECS),
+                )
             };
         }
     });
@@ -350,7 +351,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
             spawn_issue_archive_job(repo.clone(), config);
         }
-        None => info!("issue 归档 TTL 作业已通过 PONY_ISSUE_ARCHIVE_ENABLED=0 关闭（手动接口仍可用）"),
+        None => {
+            info!("issue 归档 TTL 作业已通过 PONY_ISSUE_ARCHIVE_ENABLED=0 关闭（手动接口仍可用）")
+        }
     }
 
     let session_ttl_secs = std::env::var("CONSOLE_SESSION_TTL_SECS")

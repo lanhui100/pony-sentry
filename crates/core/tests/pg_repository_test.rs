@@ -6,9 +6,7 @@
 //! 缺陷回归背景：`duplicate_hit` 曾用 `payload`（JSONB）直接解成 `String`，
 //! 导致「同 event_id 重复投递」必现 `ColumnDecode … JSONB vs TEXT` panic（空回复 → worker 重试 → quarantine）。
 
-use pony_sentry_core::{
-    IssueRepository, NewEventRecord, PgIssueRepository,
-};
+use pony_sentry_core::{IssueRepository, NewEventRecord, PgIssueRepository};
 use serde_json::json;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 

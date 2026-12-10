@@ -1,7 +1,8 @@
 use crate::models::{
     Event, IngestGovernanceQuery, IngestGovernanceStats, IngestMetricOutcome, Issue,
-    IssueArchiveMode, IssueArchiveOutcome, IssueArchiveRequest, IssueEventsCursor, IssueEventsOrder,
-    IssueStatsQuery, IssueStatsResponse, IssueStatus, IssueStatusEnvironmentCount, StatsBucket,
+    IssueArchiveMode, IssueArchiveOutcome, IssueArchiveRequest, IssueEventsCursor,
+    IssueEventsOrder, IssueStatsQuery, IssueStatsResponse, IssueStatus,
+    IssueStatusEnvironmentCount, StatsBucket,
 };
 use crate::reindex::FingerprintOut;
 use async_trait::async_trait;
@@ -221,7 +222,10 @@ pub trait IssueGovernanceRepository: Send + Sync {
     ///
     /// 作用域严格按 `C5.0` 表：issues 各聚合与 `events.total` **不受** `from`/`to` 影响；
     /// `stored_rows` / `by_*`（行口径）/ `series` **受** `from`/`to` 影响。
-    async fn issue_stats(&self, query: &IssueStatsQuery) -> Result<IssueStatsResponse, RepositoryError>;
+    async fn issue_stats(
+        &self,
+        query: &IssueStatsQuery,
+    ) -> Result<IssueStatsResponse, RepositoryError>;
 
     /// `C6.1`：`GET /api/v1/ingest/stats` 的治理指标读取（读时把 `project=''` 映射为 `null`）。
     async fn ingest_governance_stats(
@@ -344,7 +348,11 @@ pub(crate) fn bucket_key_from_prefix(prefix: &str, bucket: StatsBucket) -> Strin
 ///
 /// 点数上限由 handler 保证（`stats_series_max_points = 744`）；此处仅设防御性硬上限，
 /// 避免异常区间把内存打满（handler 已 400 的请求不会走到这里）。
-pub(crate) fn bucket_keys(from: DateTime<Utc>, to: DateTime<Utc>, bucket: StatsBucket) -> Vec<String> {
+pub(crate) fn bucket_keys(
+    from: DateTime<Utc>,
+    to: DateTime<Utc>,
+    bucket: StatsBucket,
+) -> Vec<String> {
     use chrono::{Duration, TimeZone, Timelike};
 
     const MAX_POINTS: usize = 10_000;
@@ -475,8 +483,13 @@ pub(crate) fn stats_scope(query: &IssueStatsQuery, now: DateTime<Utc>) -> StatsS
 
 #[async_trait]
 pub trait RequirementRepository: Send + Sync {
-    async fn list_workspaces(&self) -> Result<Vec<crate::requirements::ProjectWorkspace>, RepositoryError>;
-    async fn get_workspace(&self, slug: &str) -> Result<crate::requirements::ProjectWorkspace, RepositoryError>;
+    async fn list_workspaces(
+        &self,
+    ) -> Result<Vec<crate::requirements::ProjectWorkspace>, RepositoryError>;
+    async fn get_workspace(
+        &self,
+        slug: &str,
+    ) -> Result<crate::requirements::ProjectWorkspace, RepositoryError>;
     async fn create_workspace(
         &self,
         input: crate::requirements::CreateWorkspaceInput,

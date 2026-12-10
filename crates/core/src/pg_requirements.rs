@@ -207,12 +207,9 @@ impl RequirementRepository for PgIssueRepository {
 
         match res {
             Ok(_) => self.get_workspace(&slug).await,
-            Err(sqlx::Error::Database(db_err)) if db_err.is_unique_violation() => {
-                Err(RepositoryError::Conflict(format!(
-                    "workspace already exists: {}",
-                    slug
-                )))
-            }
+            Err(sqlx::Error::Database(db_err)) if db_err.is_unique_violation() => Err(
+                RepositoryError::Conflict(format!("workspace already exists: {}", slug)),
+            ),
             Err(e) => Err(RepositoryError::Database(e)),
         }
     }
@@ -236,7 +233,8 @@ impl RequirementRepository for PgIssueRepository {
         &self,
         input: CreateProjectTokenInput,
     ) -> Result<CreatedProjectToken, RepositoryError> {
-        let slug = validate_project_slug(&input.project_slug).map_err(RepositoryError::Validation)?;
+        let slug =
+            validate_project_slug(&input.project_slug).map_err(RepositoryError::Validation)?;
         let _ = self.get_workspace(&slug).await?;
 
         let name = sanitize_text(input.name.trim(), MAX_TOKEN_NAME_LEN);
@@ -376,10 +374,7 @@ impl RequirementRepository for PgIssueRepository {
         Ok(rows.iter().map(requirement_from_row).collect())
     }
 
-    async fn count_requirements(
-        &self,
-        filter: RequirementFilter,
-    ) -> Result<i64, RepositoryError> {
+    async fn count_requirements(&self, filter: RequirementFilter) -> Result<i64, RepositoryError> {
         let (where_sql, binds, _) = build_requirement_where_pg(&filter);
         let sql = format!("SELECT COUNT(*) AS cnt FROM requirements WHERE {where_sql}");
         let mut q = sqlx::query(&sql);
@@ -423,7 +418,8 @@ impl RequirementRepository for PgIssueRepository {
         &self,
         input: CreateRequirementInput,
     ) -> Result<Requirement, RepositoryError> {
-        let slug = validate_project_slug(&input.project_slug).map_err(RepositoryError::Validation)?;
+        let slug =
+            validate_project_slug(&input.project_slug).map_err(RepositoryError::Validation)?;
         let title = sanitize_text(input.title.trim(), MAX_TITLE_LEN);
         if title.is_empty() {
             return Err(RepositoryError::Validation(
@@ -581,7 +577,11 @@ impl RequirementRepository for PgIssueRepository {
         let mut next_ai_summary = match &input.ai_summary {
             Some(Some(s)) => {
                 let cleaned = sanitize_text(s.trim(), MAX_TEXT_LEN);
-                if cleaned.is_empty() { None } else { Some(cleaned) }
+                if cleaned.is_empty() {
+                    None
+                } else {
+                    Some(cleaned)
+                }
             }
             Some(None) => None,
             None => current.ai_summary.clone(),
@@ -589,7 +589,11 @@ impl RequirementRepository for PgIssueRepository {
         let next_backlog_ref = match &input.backlog_ref {
             Some(Some(s)) => {
                 let cleaned = sanitize_text(s.trim(), MAX_BACKLOG_REF_LEN);
-                if cleaned.is_empty() { None } else { Some(cleaned) }
+                if cleaned.is_empty() {
+                    None
+                } else {
+                    Some(cleaned)
+                }
             }
             Some(None) => None,
             None => current.backlog_ref.clone(),
@@ -597,7 +601,11 @@ impl RequirementRepository for PgIssueRepository {
         let mut next_resolution_note = match &input.resolution_note {
             Some(Some(s)) => {
                 let cleaned = sanitize_text(s.trim(), MAX_TEXT_LEN);
-                if cleaned.is_empty() { None } else { Some(cleaned) }
+                if cleaned.is_empty() {
+                    None
+                } else {
+                    Some(cleaned)
+                }
             }
             Some(None) => None,
             None => current.resolution_note.clone(),
@@ -605,7 +613,11 @@ impl RequirementRepository for PgIssueRepository {
         let mut next_discard_reason = match &input.discard_reason {
             Some(Some(s)) => {
                 let cleaned = sanitize_text(s.trim(), MAX_TEXT_LEN);
-                if cleaned.is_empty() { None } else { Some(cleaned) }
+                if cleaned.is_empty() {
+                    None
+                } else {
+                    Some(cleaned)
+                }
             }
             Some(None) => None,
             None => current.discard_reason.clone(),
@@ -613,7 +625,11 @@ impl RequirementRepository for PgIssueRepository {
         let mut next_duplicate_of_id = match &input.duplicate_of_id {
             Some(Some(s)) => {
                 let cleaned = s.trim().to_string();
-                if cleaned.is_empty() { None } else { Some(cleaned) }
+                if cleaned.is_empty() {
+                    None
+                } else {
+                    Some(cleaned)
+                }
             }
             Some(None) => None,
             None => current.duplicate_of_id.clone(),
@@ -811,13 +827,11 @@ impl RequirementRepository for PgIssueRepository {
                 "note cannot be empty".to_string(),
             ));
         }
-        let exists = sqlx::query(
-            "SELECT 1 FROM requirements WHERE id = $1 AND project_slug = $2",
-        )
-        .bind(requirement_id)
-        .bind(project_slug)
-        .fetch_optional(&self.pool)
-        .await?;
+        let exists = sqlx::query("SELECT 1 FROM requirements WHERE id = $1 AND project_slug = $2")
+            .bind(requirement_id)
+            .bind(project_slug)
+            .fetch_optional(&self.pool)
+            .await?;
         if exists.is_none() {
             return Err(RepositoryError::NotFound(requirement_id.to_string()));
         }
@@ -864,7 +878,13 @@ impl RequirementRepository for PgIssueRepository {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .or_else(|| issue.project.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+            .or_else(|| {
+                issue
+                    .project
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
             .ok_or_else(|| {
                 RepositoryError::Validation(
                     "project_slug is required because issue has no project".to_string(),

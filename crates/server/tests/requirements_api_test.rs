@@ -3,12 +3,10 @@ use axum::{
     extract::ConnectInfo,
     http::{header, Request, StatusCode},
 };
-use pony_sentry_core::{create_pool, repository::NewEventRecord, IssueRepository, SqliteIssueRepository};
-use pony_sentry_server::{
-    create_app_with_trust,
-    trust::TrustConfig,
-    AppState,
+use pony_sentry_core::{
+    create_pool, repository::NewEventRecord, IssueRepository, SqliteIssueRepository,
 };
+use pony_sentry_server::{create_app_with_trust, trust::TrustConfig, AppState};
 use serde_json::{json, Value};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
@@ -23,7 +21,8 @@ async fn setup_app(trust_enabled: bool) -> (axum::Router, Arc<SqliteIssueReposit
     state.admin_token = Some("super-secret-admin".to_string());
     state.client_token = Some("super-secret-client".to_string());
 
-    let trust = TrustConfig::parse(trust_enabled, "100.64.0.0/10", "pony-sentry.tail.ts.net").unwrap();
+    let trust =
+        TrustConfig::parse(trust_enabled, "100.64.0.0/10", "pony-sentry.tail.ts.net").unwrap();
     let app = create_app_with_trust(state, trust);
     (app, repo)
 }
@@ -36,7 +35,10 @@ async fn body_json(resp: axum::response::Response) -> Value {
 }
 
 fn tailnet_connect_info() -> ConnectInfo<SocketAddr> {
-    ConnectInfo(SocketAddr::new(IpAddr::V4(Ipv4Addr::new(100, 95, 1, 10)), 43210))
+    ConnectInfo(SocketAddr::new(
+        IpAddr::V4(Ipv4Addr::new(100, 95, 1, 10)),
+        43210,
+    ))
 }
 
 #[tokio::test]
@@ -208,7 +210,9 @@ async fn adversarial_scope_isolation_cross_project_idor_and_trust_spoofing() {
                         .uri("/api/v1/workspaces/proj_a/tokens")
                         .header("x-admin-token", "super-secret-admin")
                         .header(header::CONTENT_TYPE, "application/json")
-                        .body(Body::from(json!({"name": name, "scopes": scopes}).to_string()))
+                        .body(Body::from(
+                            json!({"name": name, "scopes": scopes}).to_string(),
+                        ))
                         .unwrap(),
                 )
                 .await
@@ -230,7 +234,10 @@ async fn adversarial_scope_isolation_cross_project_idor_and_trust_spoofing() {
     let write_tok = write_tok_json["token"].as_str().unwrap().to_string();
     let triage_tok_json = mint("local-agent", json!(["triage"])).await;
     let triage_tok = triage_tok_json["token"].as_str().unwrap().to_string();
-    let triage_tok_id = triage_tok_json["record"]["id"].as_str().unwrap().to_string();
+    let triage_tok_id = triage_tok_json["record"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let issues_tok_json = mint("issue-reader", json!(["issues:read"])).await;
     let issues_tok = issues_tok_json["token"].as_str().unwrap().to_string();
 
@@ -378,7 +385,9 @@ async fn adversarial_scope_isolation_cross_project_idor_and_trust_spoofing() {
         .oneshot(
             Request::builder()
                 .method("PATCH")
-                .uri(format!("/api/v1/agent/projects/proj_a/requirements/{req_id}"))
+                .uri(format!(
+                    "/api/v1/agent/projects/proj_a/requirements/{req_id}"
+                ))
                 .header(header::AUTHORIZATION, format!("Bearer {triage_tok}"))
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
@@ -476,7 +485,10 @@ async fn adversarial_client_token_csrf_body_limit_and_negative_scope_matrix() {
         .unwrap()
         .to_string();
     let client_login_body = body_json(client_login).await;
-    let client_csrf = client_login_body["csrf_token"].as_str().unwrap().to_string();
+    let client_csrf = client_login_body["csrf_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
 
     let client_sess_ws = app
         .clone()
@@ -529,7 +541,9 @@ async fn adversarial_client_token_csrf_body_limit_and_negative_scope_matrix() {
                 .uri("/api/v1/workspaces")
                 .header("cookie", &admin_cookie)
                 .header("content-type", "application/json")
-                .body(Body::from(r#"{"slug":"proj-sec","display_name":"Proj Sec"}"#))
+                .body(Body::from(
+                    r#"{"slug":"proj-sec","display_name":"Proj Sec"}"#,
+                ))
                 .unwrap(),
         )
         .await
@@ -545,7 +559,9 @@ async fn adversarial_client_token_csrf_body_limit_and_negative_scope_matrix() {
                 .header("cookie", &admin_cookie)
                 .header("x-csrf-token", &admin_csrf)
                 .header("content-type", "application/json")
-                .body(Body::from(r#"{"slug":"proj-sec","display_name":"Proj Sec"}"#))
+                .body(Body::from(
+                    r#"{"slug":"proj-sec","display_name":"Proj Sec"}"#,
+                ))
                 .unwrap(),
         )
         .await
@@ -598,7 +614,9 @@ async fn adversarial_client_token_csrf_body_limit_and_negative_scope_matrix() {
         .oneshot(
             Request::builder()
                 .method("GET")
-                .uri(format!("/api/v1/agent/projects/proj-sec/requirements?token={read_tok}"))
+                .uri(format!(
+                    "/api/v1/agent/projects/proj-sec/requirements?token={read_tok}"
+                ))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -624,7 +642,10 @@ async fn adversarial_client_token_csrf_body_limit_and_negative_scope_matrix() {
         .await
         .unwrap();
     assert_eq!(write_create.status(), StatusCode::CREATED);
-    assert!(write_create.headers().get("access-control-allow-origin").is_none());
+    assert!(write_create
+        .headers()
+        .get("access-control-allow-origin")
+        .is_none());
     let created_json = body_json(write_create).await;
     assert!(created_json["linked_issue_id"].is_null());
     let req_id = created_json["id"].as_str().unwrap().to_string();
@@ -638,7 +659,9 @@ async fn adversarial_client_token_csrf_body_limit_and_negative_scope_matrix() {
                 .uri("/api/v1/agent/projects/proj-sec/requirements")
                 .header("authorization", format!("Bearer {read_tok}"))
                 .header("content-type", "application/json")
-                .body(Body::from(r#"{"kind":"feature","title":"No write","description":"x"}"#))
+                .body(Body::from(
+                    r#"{"kind":"feature","title":"No write","description":"x"}"#,
+                ))
                 .unwrap(),
         )
         .await
@@ -665,10 +688,14 @@ async fn adversarial_client_token_csrf_body_limit_and_negative_scope_matrix() {
         .oneshot(
             Request::builder()
                 .method("PATCH")
-                .uri(format!("/api/v1/agent/projects/proj-sec/requirements/{req_id}"))
+                .uri(format!(
+                    "/api/v1/agent/projects/proj-sec/requirements/{req_id}"
+                ))
                 .header("authorization", format!("Bearer {triage_tok}"))
                 .header("content-type", "application/json")
-                .body(Body::from(r#"{"duplicate_of_id":"00000000-0000-0000-0000-000000000000"}"#))
+                .body(Body::from(
+                    r#"{"duplicate_of_id":"00000000-0000-0000-0000-000000000000"}"#,
+                ))
                 .unwrap(),
         )
         .await

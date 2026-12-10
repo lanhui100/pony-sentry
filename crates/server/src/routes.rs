@@ -17,14 +17,12 @@ use axum::{
 use chrono::{DateTime, Utc};
 use pony_sentry_core::{
     models::{
-        Event, IngestGovernanceQuery, IngestGovernanceTotals, IngestMetricOutcome,
-        Issue, IssueArchiveMode, IssueArchiveRequest, IssueEventsCursor, IssueEventsEnvelope,
-        IssueEventsOrder, IssueEventsQuery, IssueListEnvelope, IssueListFiltersEcho, IssueStatsQuery,
-        IssueStatus, StatsBucket,
+        Event, IngestGovernanceQuery, IngestGovernanceTotals, IngestMetricOutcome, Issue,
+        IssueArchiveMode, IssueArchiveRequest, IssueEventsCursor, IssueEventsEnvelope,
+        IssueEventsOrder, IssueEventsQuery, IssueListEnvelope, IssueListFiltersEcho,
+        IssueStatsQuery, IssueStatus, StatsBucket,
     },
-    repository::{
-        IssueFilter, IssueRepository, NewEventRecord, RepositoryError,
-    },
+    repository::{IssueFilter, IssueRepository, NewEventRecord, RepositoryError},
 };
 use pony_sentry_ingest::{
     compute_issue_fingerprint, guard_extra, infer_project_name, normalize_dimension,
@@ -67,7 +65,10 @@ pub(crate) fn json_rejection_response(rejection: JsonRejection) -> (StatusCode, 
 }
 
 /// `F1`：把仓库/序列化错误统一收口为 `Internal error`——原文只进日志，绝不进响应体。
-pub(crate) fn internal_error<E: std::fmt::Display>(context: &'static str, err: E) -> (StatusCode, String) {
+pub(crate) fn internal_error<E: std::fmt::Display>(
+    context: &'static str,
+    err: E,
+) -> (StatusCode, String) {
     error!(error = %err, context, "internal error");
     (
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -498,7 +499,9 @@ pub fn create_app_with_trust(state: AppState, trust: TrustConfig) -> Router {
         .merge(ingest_routes)
         .merge(auth_routes)
         .merge(admin_routes)
-        .merge(crate::requirement_routes::agent_requirement_routes(state.clone()))
+        .merge(crate::requirement_routes::agent_requirement_routes(
+            state.clone(),
+        ))
         // 信任配置：Extension 层置于所有路由之外，鉴权中间件与处理器均可读取。
         .layer(Extension(trust))
         .layer(TimeoutLayer::new(Duration::from_secs(10)))
@@ -584,7 +587,9 @@ async fn admin_auth_middleware(
                     // 一次请求一个关联 id（NFR `logging.require_trace_id`），随审计行落盘。
                     let request_id = Uuid::new_v4().to_string();
                     context.log_grant("admin_auth", &request_id);
-                    request.extensions_mut().insert(AdminCredential::TailnetReadOnly);
+                    request
+                        .extensions_mut()
+                        .insert(AdminCredential::TailnetReadOnly);
                     return next.run(request).await;
                 }
             }
@@ -867,7 +872,6 @@ async fn handle_metrics(
         "pony_sentry_ingest_level_degraded_total {degraded_level}\n"
     ));
 
-
     Ok((
         StatusCode::OK,
         [(header::CONTENT_TYPE, "text/plain; version=0.0.4")],
@@ -889,12 +893,12 @@ async fn handle_ingest(
     // 1b. 治理计数旁路（`C6.2`）：通过鉴权立即 `received +1`（project 取本次解析值，缺 `""`）。
     //     计数失败/超时只 `warn!`，绝不改变 ingest 的响应体与状态码。
     let received_project = match payload.as_ref() {
-        Ok(Json(body)) => {
-            infer_project_name(body.tags.as_ref(), body.extra.as_ref(), None, None).unwrap_or_default()
-        }
+        Ok(Json(body)) => infer_project_name(body.tags.as_ref(), body.extra.as_ref(), None, None)
+            .unwrap_or_default(),
         Err(_) => String::new(),
     };
-    record_ingest_metric_side_channel(&state, &received_project, IngestMetricOutcome::Received).await;
+    record_ingest_metric_side_channel(&state, &received_project, IngestMetricOutcome::Received)
+        .await;
 
     // 1c. 请求体不合法导致的 400 / 413 记 `rejected_invalid`（401/410/5xx 不计数）。
     //     响应仍沿用 axum `JsonRejection` 的既有状态码与体（`C7.1` 零变更：体/码都不改）。
@@ -906,12 +910,8 @@ async fn handle_ingest(
                 status,
                 StatusCode::BAD_REQUEST | StatusCode::PAYLOAD_TOO_LARGE
             ) {
-                record_ingest_metric_side_channel(
-                    &state,
-                    "",
-                    IngestMetricOutcome::RejectedInvalid,
-                )
-                .await;
+                record_ingest_metric_side_channel(&state, "", IngestMetricOutcome::RejectedInvalid)
+                    .await;
             }
             return Err(rejection.into_response());
         }
@@ -1029,8 +1029,9 @@ async fn handle_ingest(
         culprit.as_deref(),
     );
 
-    let payload_json = serde_json::to_value(&sanitized)
-        .map_err(|e| persistence_error(format!("serialize sanitized event: {e}")).into_response())?;
+    let payload_json = serde_json::to_value(&sanitized).map_err(|e| {
+        persistence_error(format!("serialize sanitized event: {e}")).into_response()
+    })?;
 
     // 9. 持久化与幂等（契约 R4）
     let res = state
@@ -1212,7 +1213,8 @@ const STATS_DEFAULT_WINDOW_DAYS: i64 = 30;
 /// `C6.2`：治理计数单次写入超时（NFR `ingest_metrics_write_timeout_ms = 1000`）。
 const INGEST_METRICS_WRITE_TIMEOUT: Duration = Duration::from_millis(1000);
 /// base64url 字母表（RFC 4648 §5，无 padding；`C4.2`）。
-const B64URL_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+const B64URL_ALPHABET: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 /// Query 参数归一：去空白；空串视同缺省（契约各表「空串视同缺省」）。
 fn governance_param(value: &Option<String>) -> Option<String> {
@@ -1920,7 +1922,8 @@ async fn handle_archive_issues(
     payload: Result<Json<IssueArchiveRequest>, JsonRejection>,
 ) -> Result<Response, Response> {
     // 请求体不合法：`JsonRejection` 保留 413 的传输层语义，其余统一 400 `Bad request`。
-    let Json(request) = payload.map_err(|rejection| json_rejection_response(rejection).into_response())?;
+    let Json(request) =
+        payload.map_err(|rejection| json_rejection_response(rejection).into_response())?;
     validate_archive_request(&request).map_err(governance_bad_request)?;
     // `dry_run` 可由查询串（`?dry_run=1`）或请求体给出；请求体优先（`C2.3`）。
     let dry_run = match request.dry_run {
@@ -1982,17 +1985,14 @@ async fn handle_get_issue_stats(
     // 附加治理总计（additive，非 C5 契约字段）：红相套件 `fresh_empty_database_stats_are_zero`
     // 要求 `/stats` 携带 `totals.received`。读失败只 `warn!` 并落零值，不改本接口主语义。
     let governance_query = governance_query_for_stats(&query, &stats);
-    let totals: IngestGovernanceTotals = match state
-        .repo
-        .ingest_governance_stats(&governance_query)
-        .await
-    {
-        Ok(governance) => governance.totals,
-        Err(err) => {
-            warn!(error = %err, "stats.totals 治理总计读取失败，回落零值");
-            IngestGovernanceTotals::default()
-        }
-    };
+    let totals: IngestGovernanceTotals =
+        match state.repo.ingest_governance_stats(&governance_query).await {
+            Ok(governance) => governance.totals,
+            Err(err) => {
+                warn!(error = %err, "stats.totals 治理总计读取失败，回落零值");
+                IngestGovernanceTotals::default()
+            }
+        };
     if let (Some(object), Ok(totals)) = (body.as_object_mut(), serde_json::to_value(&totals)) {
         object.insert("totals".to_string(), totals);
     }

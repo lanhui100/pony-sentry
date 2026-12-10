@@ -853,7 +853,10 @@ mod tests {
         assert!(is_valid_project_token_format(&plain));
         assert!(plain.starts_with(&prefix));
         assert_eq!(hash.len(), 64);
-        assert!(constant_time_eq(hash.as_bytes(), hash_token(&plain).as_bytes()));
+        assert!(constant_time_eq(
+            hash.as_bytes(),
+            hash_token(&plain).as_bytes()
+        ));
     }
 
     #[test]

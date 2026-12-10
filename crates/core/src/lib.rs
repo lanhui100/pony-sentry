@@ -9,9 +9,7 @@ pub mod sqlite_repository;
 pub mod sqlite_requirements;
 
 pub use db::{create_pool, DatabasePool};
-pub use models::{
-    EvalStatus, Event, Issue, IssueStatus, IssueStatusEnvironmentCount, Platform,
-};
+pub use models::{EvalStatus, Event, Issue, IssueStatus, IssueStatusEnvironmentCount, Platform};
 pub use pg_repository::PgIssueRepository;
 pub use reindex::{FingerprintOut, ReindexPlan, ReindexSummary};
 pub use repository::{

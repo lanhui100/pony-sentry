@@ -297,8 +297,7 @@ mod tests {
             ("'api_key' = 'sk-live-1234'", "'api_key' = 'sk-live-1234'"),
         ];
         for (input, _) in cases {
-            let (output, counts) =
-                SanitizationPipeline::sanitize_string_counted(input);
+            let (output, counts) = SanitizationPipeline::sanitize_string_counted(input);
             assert!(
                 output.contains("[REDACTED_SECRET]"),
                 "写法未被脱敏：{input} → {output}"

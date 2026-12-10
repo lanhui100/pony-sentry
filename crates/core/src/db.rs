@@ -15,8 +15,8 @@ pub type DatabasePool = SqlitePool;
 /// 连接级 busy_timeout 只能覆盖「等锁」，无法覆盖 deferred 事务的锁升级死锁——
 /// 那由 `sqlite_repository` 的 `BEGIN IMMEDIATE` + 整事务有界重试解决。
 pub async fn create_pool(database_url: &str) -> Result<DatabasePool, sqlx::Error> {
-    let options = SqliteConnectOptions::from_str(database_url)?
-        .busy_timeout(Duration::from_secs(5));
+    let options =
+        SqliteConnectOptions::from_str(database_url)?.busy_timeout(Duration::from_secs(5));
     SqlitePoolOptions::new()
         .max_connections(5)
         .acquire_timeout(Duration::from_millis(3000))
