@@ -58,7 +58,7 @@ const INTERNAL_ERROR_BODY: &str = "Internal error";
 const TRACE_ID_MAX_CHARS: usize = 128;
 
 /// `F6`：请求体反序列化失败统一 `Bad request`（保留 413 的传输层语义）。
-fn json_rejection_response(rejection: JsonRejection) -> (StatusCode, String) {
+pub(crate) fn json_rejection_response(rejection: JsonRejection) -> (StatusCode, String) {
     let status = rejection.status();
     if status == StatusCode::PAYLOAD_TOO_LARGE {
         return (status, "Payload too large".to_string());
@@ -67,7 +67,7 @@ fn json_rejection_response(rejection: JsonRejection) -> (StatusCode, String) {
 }
 
 /// `F1`：把仓库/序列化错误统一收口为 `Internal error`——原文只进日志，绝不进响应体。
-fn internal_error<E: std::fmt::Display>(context: &'static str, err: E) -> (StatusCode, String) {
+pub(crate) fn internal_error<E: std::fmt::Display>(context: &'static str, err: E) -> (StatusCode, String) {
     error!(error = %err, context, "internal error");
     (
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -155,12 +155,19 @@ impl AppState {
         method: &Method,
     ) -> Result<AdminCredential, AdminAuthError> {
         if let Some(provided) = extract_provided_token(headers) {
-            if static_token_matches(
-                self.admin_token.as_deref(),
-                self.client_token.as_deref(),
-                provided,
-            ) {
-                return Ok(AdminCredential::Static);
+            if self
+                .admin_token
+                .as_deref()
+                .is_some_and(|expected| token_matches(provided, expected))
+            {
+                return Ok(AdminCredential::StaticAdmin);
+            }
+            if self
+                .client_token
+                .as_deref()
+                .is_some_and(|expected| token_matches(provided, expected))
+            {
+                return Ok(AdminCredential::StaticClient);
             }
         }
         if self.admin_token.is_none() && self.client_token.is_none() {
@@ -179,13 +186,13 @@ impl AppState {
                         return Err(AdminAuthError::CsrfInvalid);
                     }
                 }
-                return Ok(AdminCredential::SessionCookie);
+                return Ok(AdminCredential::SessionCookie(info.origin));
             }
         }
 
         if let Some(token) = session_token_from_bearer(headers) {
-            if self.sessions.validate(&token).is_some() {
-                return Ok(AdminCredential::SessionBearer);
+            if let Some(info) = self.sessions.validate(&token) {
+                return Ok(AdminCredential::SessionBearer(info.origin));
             }
         }
 
@@ -204,10 +211,12 @@ enum AuthOutcome {
 
 /// 管理侧请求使用的凭证类型。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AdminCredential {
-    Static,
-    SessionCookie,
-    SessionBearer,
+pub(crate) enum AdminCredential {
+    StaticAdmin,
+    StaticClient,
+    SessionCookie(SessionOrigin),
+    SessionBearer(SessionOrigin),
+    TailnetReadOnly,
 }
 
 /// 管理侧鉴权失败原因（CSRF 与认证失败分开返回）。
@@ -471,6 +480,7 @@ pub fn create_app_with_trust(state: AppState, trust: TrustConfig) -> Router {
         .route("/api/v1/issues/:id/unarchive", post(handle_unarchive_issue))
         .route("/api/v1/stats", get(handle_get_issue_stats))
         .route("/api/v1/ingest/stats", get(handle_get_ingest_stats))
+        .merge(crate::requirement_routes::admin_workspace_routes())
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             admin_auth_middleware,
@@ -488,6 +498,7 @@ pub fn create_app_with_trust(state: AppState, trust: TrustConfig) -> Router {
         .merge(ingest_routes)
         .merge(auth_routes)
         .merge(admin_routes)
+        .merge(crate::requirement_routes::agent_requirement_routes(state.clone()))
         // 信任配置：Extension 层置于所有路由之外，鉴权中间件与处理器均可读取。
         .layer(Extension(trust))
         .layer(TimeoutLayer::new(Duration::from_secs(10)))
@@ -555,12 +566,15 @@ async fn admin_auth_middleware(
     State(state): State<AppState>,
     trust: Option<Extension<Arc<TrustConfig>>>,
     connect_info: Option<ConnectInfo<SocketAddr>>,
-    request: Request<Body>,
+    mut request: Request<Body>,
     next: Next,
 ) -> Response {
     let method = request.method().clone();
     match state.authorize_admin(request.headers(), &method) {
-        Ok(_) => next.run(request).await,
+        Ok(cred) => {
+            request.extensions_mut().insert(cred);
+            next.run(request).await
+        }
         Err(AdminAuthError::Unauthorized) => {
             // R-T12：静态 token / 有效会话已在上面命中；此处只处理「无可识别凭证」。
             if let Some(Extension(trust)) = trust.as_ref() {
@@ -570,6 +584,7 @@ async fn admin_auth_middleware(
                     // 一次请求一个关联 id（NFR `logging.require_trace_id`），随审计行落盘。
                     let request_id = Uuid::new_v4().to_string();
                     context.log_grant("admin_auth", &request_id);
+                    request.extensions_mut().insert(AdminCredential::TailnetReadOnly);
                     return next.run(request).await;
                 }
             }
@@ -604,16 +619,25 @@ async fn handle_create_session(
     }
 
     let token = body.token.trim();
-    if !static_token_matches(
-        state.admin_token.as_deref(),
-        state.client_token.as_deref(),
-        token,
-    ) {
+    let is_admin = state
+        .admin_token
+        .as_deref()
+        .is_some_and(|expected| token_matches(token, expected));
+    let is_client = !is_admin
+        && state
+            .client_token
+            .as_deref()
+            .is_some_and(|expected| token_matches(token, expected));
+    if !is_admin && !is_client {
         state.sessions.record_login_failure(&login_key);
         return unauthorized().into_response();
     }
     state.sessions.record_login_success(&login_key);
-    let created = state.sessions.create();
+    let created = if is_admin {
+        state.sessions.create()
+    } else {
+        state.sessions.create_client()
+    };
     session_created_response(
         &state,
         &created.token,

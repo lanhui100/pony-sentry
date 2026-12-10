@@ -66,13 +66,39 @@ spec:
     maxRequestBodyBytes: 524288
     memRequestBodyBytes: 65536
 ---
+# Agent / 需求收集公网接口独立限流与 64KB 请求体上限，
+# 与 /api/v1/ingest 隔离，避免外部需求写入耗尽运行时报错上报配额。
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: agent-ratelimit
+  namespace: pony-sentry
+spec:
+  rateLimit:
+    average: 60
+    burst: 120
+    period: 1m
+    sourceCriterion:
+      ipStrategy:
+        depth: 1
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: agent-buffering
+  namespace: pony-sentry
+spec:
+  buffering:
+    maxRequestBodyBytes: 65536
+    memRequestBodyBytes: 65536
+---
 # -------------------------------------------------------------
 # 3. 生产公网 Ingress（仅暴露 /api/v1/ingest 与 /healthz）
 #    暴露面收敛（契约 R10.2 / R10.3）：全部读接口只走集群内 svc 或 tailnet，
 #    公网访问必须返回 404。新增公网路径前先过安全评审。
 #    【硬约束】管理路由不得加公网 Ingress：
 #      /api/v1/issues、/api/v1/issues/:id、/api/v1/issues/:id/events、/api/v1/projects、
-#      /api/v1/auth/session 一律保持集群内 / tailnet 可达。
+#      /api/v1/workspaces、/api/v1/auth/session 一律保持集群内 / tailnet 可达。
 #      开启 CONSOLE_TAILNET_TRUST 后，可信 tailnet 对端对这些读接口免 admin token
 #      （见 .dev-team/contract-tailnet-trust.md）；一旦挂到公网 Ingress，等于把「免 token 读」
 #      交给外网来源（Host 白名单只挡 DNS rebinding，不构成公网鉴权）。
@@ -108,6 +134,42 @@ spec:
                   number: 3000
           - path: /healthz
             pathType: Exact
+            backend:
+              service:
+                name: pony-sentry
+                port:
+                  number: 3000
+---
+# -------------------------------------------------------------
+# 3b. 生产公网 Agent / 需求收集 Ingress（独立中间件：64KB 缓冲 + 独立限流）
+#     仅暴露 /api/v1/agent/projects/ 前缀：服务端强制校验项目级 Bearer Token
+#     （ps_proj_...），不接入 CONSOLE_TAILNET_TRUST，不接受全局 ADMIN_TOKEN，
+#     且不配置 CORS（仅限服务端代理或 CLI/Agent 直连）。
+# -------------------------------------------------------------
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: pony-sentry-public-agent
+  namespace: pony-sentry
+  annotations:
+    # TLS 证书由 pony-sentry-public-ingest 统一签发并复用同一 secretName，避免 cert-manager 所有权冲突
+    traefik.ingress.kubernetes.io/router.entrypoints: web,websecure
+    traefik.ingress.kubernetes.io/router.middlewares: >-
+      pony-sentry-redirect-https@kubernetescrd,
+      pony-sentry-agent-ratelimit@kubernetescrd,
+      pony-sentry-agent-buffering@kubernetescrd
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts:
+        - sentry.ponyjob.top
+      secretName: sentry-ponyjob-top-tls
+  rules:
+    - host: sentry.ponyjob.top
+      http:
+        paths:
+          - path: /api/v1/agent/projects/
+            pathType: Prefix
             backend:
               service:
                 name: pony-sentry

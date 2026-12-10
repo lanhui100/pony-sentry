@@ -33,7 +33,7 @@ const EVENT_COLUMNS: &str =
 
 #[derive(Clone)]
 pub struct PgIssueRepository {
-    pool: PgPool,
+    pub(crate) pool: PgPool,
 }
 
 impl PgIssueRepository {
@@ -63,6 +63,13 @@ impl PgIssueRepository {
             indexes_skipped = archive_report.indexes_skipped,
             "issue archive schema ensured"
         );
+        // 0008: cross-project workspaces, revocable tokens, requirements & audit events
+        let req_report = self.ensure_workspaces_and_requirements_schema().await?;
+        tracing::debug!(
+            indexes_created = req_report.indexes_created,
+            indexes_skipped = req_report.indexes_skipped,
+            "workspaces and requirements schema ensured"
+        );
         Ok(())
     }
 
@@ -71,6 +78,15 @@ impl PgIssueRepository {
     pub async fn ensure_issue_archive_schema(&self) -> Result<SchemaReport, sqlx::Error> {
         self.ensure_schema(include_str!(
             "../../../migrations/postgres/0007_issue_archive.sql"
+        ))
+        .await
+    }
+
+    pub async fn ensure_workspaces_and_requirements_schema(
+        &self,
+    ) -> Result<SchemaReport, sqlx::Error> {
+        self.ensure_schema(include_str!(
+            "../../../migrations/postgres/0008_workspaces_and_requirements.sql"
         ))
         .await
     }
@@ -164,7 +180,7 @@ impl PgIssueRepository {
         Ok(row.is_some())
     }
 
-    async fn issue_by_id(&self, id: &str) -> Result<Issue, RepositoryError> {
+    pub(crate) async fn issue_by_id(&self, id: &str) -> Result<Issue, RepositoryError> {
         let row = sqlx::query(&format!("SELECT {ISSUE_COLUMNS} FROM issues WHERE id = $1"))
             .bind(id)
             .fetch_optional(&self.pool)
@@ -313,7 +329,7 @@ fn index_name_of(statement: &str) -> Option<String> {
     Some(tokens.get(index)?.to_string())
 }
 
-fn to_micros(dt: DateTime<Utc>) -> DateTime<Utc> {
+pub(crate) fn to_micros(dt: DateTime<Utc>) -> DateTime<Utc> {
     DateTime::from_timestamp_micros(dt.timestamp_micros()).unwrap_or(dt)
 }
 

@@ -32,7 +32,7 @@ const EVENT_COLUMNS: &str =
 
 #[derive(Clone)]
 pub struct SqliteIssueRepository {
-    pool: DatabasePool,
+    pub(crate) pool: DatabasePool,
 }
 
 impl SqliteIssueRepository {
@@ -103,10 +103,17 @@ impl SqliteIssueRepository {
             sqlx::query(&statement).execute(&self.pool).await?;
         }
 
+        // 0008: cross-project workspaces, revocable tokens, requirements & audit events
+        for statement in split_sql_statements(include_str!(
+            "../../../migrations/0008_workspaces_and_requirements.sql"
+        )) {
+            sqlx::query(&statement).execute(&self.pool).await?;
+        }
+
         Ok(())
     }
 
-    async fn issue_by_id(&self, id: &str) -> Result<Issue, RepositoryError> {
+    pub(crate) async fn issue_by_id(&self, id: &str) -> Result<Issue, RepositoryError> {
         let row = sqlx::query(&format!("SELECT {ISSUE_COLUMNS} FROM issues WHERE id = ?"))
             .bind(id)
             .fetch_optional(&self.pool)
@@ -138,7 +145,7 @@ struct UpsertDuplicate {
 
 /// 仅当错误是 SQLite 的 `SQLITE_BUSY`（code 5 / "database is locked"）且仍有重试预算时，
 /// 返回本次退避毫秒数（10 / 20 / 40ms，最多 3 次重试）。**其它错误一律不重试**。
-fn sqlite_busy_retry_delay(error: &RepositoryError, attempt: usize) -> Option<u64> {
+pub(crate) fn sqlite_busy_retry_delay(error: &RepositoryError, attempt: usize) -> Option<u64> {
     const DELAYS_MS: [u64; 3] = [10, 20, 40];
     let delay = *DELAYS_MS.get(attempt)?;
     let RepositoryError::Database(sqlx::Error::Database(db_error)) = error else {

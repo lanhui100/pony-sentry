@@ -15,6 +15,10 @@ pub enum RepositoryError {
     NotFound(String),
     #[error("Invalid state transition from {from} to {to}")]
     InvalidTransition { from: String, to: String },
+    #[error("Validation error: {0}")]
+    Validation(String),
+    #[error("Conflict: {0}")]
+    Conflict(String),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -73,7 +77,7 @@ pub struct UpsertIssueResult {
 }
 
 #[async_trait]
-pub trait IssueRepository: IssueGovernanceRepository + Send + Sync {
+pub trait IssueRepository: IssueGovernanceRepository + RequirementRepository + Send + Sync {
     async fn record_event_and_upsert_issue(
         &self,
         record: NewEventRecord<'_>,
@@ -467,4 +471,72 @@ pub(crate) fn stats_scope(query: &IssueStatsQuery, now: DateTime<Utc>) -> StatsS
             ..Default::default()
         },
     }
+}
+
+#[async_trait]
+pub trait RequirementRepository: Send + Sync {
+    async fn list_workspaces(&self) -> Result<Vec<crate::requirements::ProjectWorkspace>, RepositoryError>;
+    async fn get_workspace(&self, slug: &str) -> Result<crate::requirements::ProjectWorkspace, RepositoryError>;
+    async fn create_workspace(
+        &self,
+        input: crate::requirements::CreateWorkspaceInput,
+    ) -> Result<crate::requirements::ProjectWorkspace, RepositoryError>;
+
+    async fn list_project_tokens(
+        &self,
+        project_slug: &str,
+    ) -> Result<Vec<crate::requirements::ProjectTokenRecord>, RepositoryError>;
+    async fn create_project_token(
+        &self,
+        input: crate::requirements::CreateProjectTokenInput,
+    ) -> Result<crate::requirements::CreatedProjectToken, RepositoryError>;
+    async fn revoke_project_token(
+        &self,
+        project_slug: &str,
+        token_id: &str,
+    ) -> Result<crate::requirements::ProjectTokenRecord, RepositoryError>;
+    async fn find_token_by_hash(
+        &self,
+        token_hash: &str,
+    ) -> Result<Option<crate::requirements::TokenAuthRecord>, RepositoryError>;
+    async fn touch_token_last_used(
+        &self,
+        token_id: &str,
+        now: DateTime<Utc>,
+    ) -> Result<(), RepositoryError>;
+
+    async fn list_requirements(
+        &self,
+        filter: crate::requirements::RequirementFilter,
+    ) -> Result<Vec<crate::requirements::Requirement>, RepositoryError>;
+    async fn count_requirements(
+        &self,
+        filter: crate::requirements::RequirementFilter,
+    ) -> Result<i64, RepositoryError>;
+    async fn get_requirement(
+        &self,
+        project_slug: &str,
+        id: &str,
+    ) -> Result<crate::requirements::RequirementDetail, RepositoryError>;
+    async fn create_requirement(
+        &self,
+        input: crate::requirements::CreateRequirementInput,
+    ) -> Result<crate::requirements::Requirement, RepositoryError>;
+    async fn update_requirement(
+        &self,
+        project_slug: &str,
+        id: &str,
+        input: crate::requirements::UpdateRequirementInput,
+    ) -> Result<crate::requirements::Requirement, RepositoryError>;
+    async fn add_requirement_event(
+        &self,
+        project_slug: &str,
+        requirement_id: &str,
+        input: crate::requirements::CreateRequirementEventInput,
+    ) -> Result<crate::requirements::RequirementEvent, RepositoryError>;
+    async fn promote_issue_to_requirement(
+        &self,
+        issue_id: &str,
+        input: crate::requirements::PromoteIssueInput,
+    ) -> Result<crate::requirements::Requirement, RepositoryError>;
 }
