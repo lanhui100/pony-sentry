@@ -56,7 +56,9 @@
         <Tabs
           v-model="currentView"
           :items="[
-            { label: 'Issues', value: 'issues' }
+            { label: 'Issues', value: 'issues' },
+            { label: '需求池', value: 'requirements' },
+            { label: '工作区', value: 'workspaces' }
           ]"
         />
       </div>
@@ -514,13 +516,44 @@
                 </div>
               </div>
 
-              <div class="pt-3 border-t border-stone-800/80 flex justify-end shrink-0">
+              <div class="pt-3 border-t border-stone-800/80 flex items-center justify-between gap-2 shrink-0">
+                <div class="flex items-center gap-2">
+                  <Button
+                    variant="accent"
+                    size="sm"
+                    :disabled="promotePending"
+                    @click="promoteSelectedIssue"
+                  >{{ promotePending ? '转化中…' : '转为需求' }}</Button>
+                  <span v-if="promoteError" class="text-xs text-red-300">{{ promoteError }}</span>
+                </div>
                 <Button variant="secondary" size="sm" @click="closeIssueDrawer">关闭</Button>
               </div>
             </motion.div>
           </div>
         </AnimatePresence>
       </section>
+
+      <!-- 视图 2：需求池 -->
+      <RequirementsView
+        v-if="currentView === 'requirements'"
+        ref="requirementsViewRef"
+        :api-fetch-json="apiFetchJson"
+        :workspaces="workspaces"
+        v-model:active-workspace="activeWorkspace"
+        :format-date="formatDate"
+        :focus-requirement-id="focusRequirementId"
+        @clear-focus-requirement="focusRequirementId = ''"
+      />
+
+      <!-- 视图 3：项目工作区与 Token 管理 -->
+      <WorkspacesView
+        v-if="currentView === 'workspaces'"
+        :api-fetch-json="apiFetchJson"
+        :workspaces="workspaces"
+        :format-date="formatDate"
+        @refresh-workspaces="fetchWorkspaces"
+        @open-requirements="openWorkspaceRequirements"
+      />
     </main>
   </div>
 </template>
@@ -537,6 +570,8 @@ import Input from '@/components/ui/Input.vue'
 import Select from '@/components/ui/Select.vue'
 import Tabs from '@/components/ui/Tabs.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
+import RequirementsView from '@/components/RequirementsView.vue'
+import WorkspacesView from '@/components/WorkspacesView.vue'
 import { classifyLoadFailure, loadFailureDetail } from '@/lib/loadError'
 import { API_TIMEOUT_MS } from '@/lib/apiTimeout'
 
@@ -544,6 +579,12 @@ const currentView = ref('issues')
 
 const issues = ref([])
 const projects = ref([])
+const workspaces = ref([])
+const activeWorkspace = ref('')
+const focusRequirementId = ref('')
+const requirementsViewRef = ref(null)
+const promotePending = ref(false)
+const promoteError = ref('')
 const selected = ref(null)
 const selectedEvents = ref([])
 const selectedEventsError = ref(false)
@@ -984,11 +1025,54 @@ const fetchProjects = async () => {
   }
 }
 
+const fetchWorkspaces = async () => {
+  try {
+    const data = await apiFetchJson('/api/v1/workspaces', { refreshScope: true })
+    workspaces.value = data.items || []
+    if (!activeWorkspace.value && workspaces.value.length > 0) {
+      activeWorkspace.value = workspaces.value[0].slug
+    }
+  } catch (e) {
+    if (e.name === 'AbortError') return
+    console.error('加载工作区失败', e)
+  }
+}
+
+const openWorkspaceRequirements = (slug) => {
+  activeWorkspace.value = slug
+  currentView.value = 'requirements'
+}
+
+const promoteSelectedIssue = async () => {
+  if (!selected.value || promotePending.value) return
+  promotePending.value = true
+  promoteError.value = ''
+  try {
+    const req = await apiFetchJson(`/api/v1/issues/${encodeURIComponent(selected.value.id)}/promote`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+    closeIssueDrawer()
+    await fetchWorkspaces()
+    activeWorkspace.value = req.project_slug
+    focusRequirementId.value = req.id
+    currentView.value = 'requirements'
+  } catch (e) {
+    promoteError.value = `转化失败：${e.message || e}`
+  } finally {
+    promotePending.value = false
+  }
+}
+
 const refreshAll = async () => {
   isRefreshing.value = true
   abortRefreshFetches()
   try {
-    await Promise.all([fetchProjects(), fetchIssues()])
+    await Promise.all([fetchProjects(), fetchIssues(), fetchWorkspaces()])
+    if (currentView.value === 'requirements' && requirementsViewRef.value) {
+      await requirementsViewRef.value.fetchRequirements()
+    }
   } catch (e) {
     console.error('刷新失败', e)
   } finally {
