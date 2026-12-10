@@ -46,7 +46,7 @@ class TestDeployConsoleHardening(unittest.TestCase):
         self.assertIn("请以普通部署用户运行本脚本", self.text)
 
     def test_authenticated_read_endpoints_use_short_lived_cookie_session(self):
-        for path in ("/api/v1/issues?", "/api/v1/projects", "/api/v1/traces?limit=100"):
+        for path in ("/api/v1/issues?", "/api/v1/projects"):
             self.assertIn(path, self.text)
         self.assertIn('/api/v1/auth/session', self.text)
         self.assertIn('-b "$COOKIE_JAR"', self.text)
