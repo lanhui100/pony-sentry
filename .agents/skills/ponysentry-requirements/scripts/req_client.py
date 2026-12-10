@@ -291,7 +291,7 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["open", "triaging", "planned", "in_progress", "resolved", "rejected", "duplicate"],
     )
     p_update.add_argument("--priority", choices=["p0", "p1", "p2", "p3"])
-    p_update.add_argument("--ai-decision", choices=["accept", "needs_human", "discard"])
+    p_update.add_argument("--ai-decision", choices=["develop", "defer", "discard"])
     p_update.add_argument("--ai-summary")
     p_update.add_argument("--backlog-ref")
     p_update.add_argument("--resolution-note")

@@ -49,7 +49,7 @@ python3 .agents/skills/ponysentry-requirements/scripts/req_client.py create \
 # Update status / triage metadata (requires triage scope)
 # Frozen states: open, triaging, planned, in_progress, resolved, rejected, duplicate
 python3 .agents/skills/ponysentry-requirements/scripts/req_client.py update <requirement_id> \
-  --status planned --priority p1 --ai-decision accept --ai-summary "Scoped for next sprint" \
+  --status planned --priority p1 --ai-decision develop --ai-summary "Scoped for next sprint" \
   --backlog-ref "PR#42" --note "Triaged by coding agent"
 
 # Reject a requirement (discard-reason is mandatory)
