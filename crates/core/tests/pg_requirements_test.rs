@@ -15,8 +15,8 @@
 use pony_sentry_core::{
     repository::{IssueRepository, NewEventRecord, RequirementRepository},
     requirements::{
-        ActorType, CreateRequirementInput, CreateWorkspaceInput, RequirementFilter, RequirementKind,
-        RequirementSource, TrustLevel,
+        ActorType, CreateRequirementInput, CreateWorkspaceInput, RequirementFilter,
+        RequirementKind, RequirementSource, TrustLevel,
     },
     PgIssueRepository,
 };
@@ -128,8 +128,16 @@ async fn pg_0008_migration_creates_tables_idempotently_and_backfills_projects() 
         ],
         "0008 迁移未在 PG 建出全部四张表"
     );
-    assert_eq!(seq_no_type.as_deref(), Some("bigint"), "PG seq_no 必须是 BIGINT");
-    assert_eq!(context_type.as_deref(), Some("text"), "JSON 列必须统一为 TEXT");
+    assert_eq!(
+        seq_no_type.as_deref(),
+        Some("bigint"),
+        "PG seq_no 必须是 BIGINT"
+    );
+    assert_eq!(
+        context_type.as_deref(),
+        Some("text"),
+        "JSON 列必须统一为 TEXT"
+    );
     assert_eq!(
         created_at_type.as_deref(),
         Some("timestamp with time zone"),
@@ -148,7 +156,10 @@ async fn pg_0008_migration_creates_tables_idempotently_and_backfills_projects() 
     .await
     .expect("读取表约束失败");
     let unique_count: i64 = unique_row.get("c");
-    assert!(unique_count >= 1, "requirements 缺少 (project_slug, seq_no) UNIQUE 约束");
+    assert!(
+        unique_count >= 1,
+        "requirements 缺少 (project_slug, seq_no) UNIQUE 约束"
+    );
 
     // 3. 幂等重放：再跑一遍 migrate 不报错，且能从存量 issues.project 回填工作区。
     repo.record_event_and_upsert_issue(NewEventRecord {
@@ -251,7 +262,10 @@ async fn pg_concurrent_create_requirement_allocates_contiguous_seq_no() {
         .expect("list_requirements 失败");
     let mut listed_seqs: Vec<i64> = listed.iter().map(|r| r.seq_no).collect();
     listed_seqs.sort_unstable();
-    assert_eq!(listed_seqs, expected, "读回的需求 seq_no 集合与分配结果不一致");
+    assert_eq!(
+        listed_seqs, expected,
+        "读回的需求 seq_no 集合与分配结果不一致"
+    );
 
     let mut ids: Vec<&str> = listed.iter().map(|r| r.id.as_str()).collect();
     ids.sort_unstable();
