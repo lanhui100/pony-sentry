@@ -73,6 +73,8 @@ fn new_requirement(slug: &str, title: String) -> CreateRequirementInput {
         context_json: json!({}),
         attachments_json: json!([]),
         linked_issue_id: None,
+        acceptance_criteria: None,
+        idempotency_key: None,
         actor_type: ActorType::Admin,
         actor_id: None,
     }

@@ -54,6 +54,8 @@ impl std::str::FromStr for RequirementKind {
 pub enum RequirementStatus {
     Open,
     Triaging,
+    NeedsClarification,
+    AwaitingApproval,
     Planned,
     InProgress,
     Resolved,
@@ -71,6 +73,8 @@ impl RequirementStatus {
             Self::Open => matches!(
                 target,
                 Self::Triaging
+                    | Self::NeedsClarification
+                    | Self::AwaitingApproval
                     | Self::Planned
                     | Self::InProgress
                     | Self::Resolved
@@ -80,16 +84,28 @@ impl RequirementStatus {
             Self::Triaging => matches!(
                 target,
                 Self::Open
+                    | Self::NeedsClarification
+                    | Self::AwaitingApproval
                     | Self::Planned
                     | Self::InProgress
                     | Self::Resolved
                     | Self::Rejected
                     | Self::Duplicate
             ),
+            Self::NeedsClarification => matches!(
+                target,
+                Self::Open | Self::Triaging | Self::Planned | Self::Rejected | Self::Duplicate
+            ),
+            Self::AwaitingApproval => matches!(
+                target,
+                Self::Planned | Self::Open | Self::Rejected | Self::Duplicate
+            ),
             Self::Planned => matches!(
                 target,
                 Self::Open
                     | Self::Triaging
+                    | Self::NeedsClarification
+                    | Self::AwaitingApproval
                     | Self::InProgress
                     | Self::Resolved
                     | Self::Rejected
@@ -97,7 +113,11 @@ impl RequirementStatus {
             ),
             Self::InProgress => matches!(
                 target,
-                Self::Planned | Self::Resolved | Self::Rejected | Self::Duplicate
+                Self::Planned
+                    | Self::NeedsClarification
+                    | Self::Resolved
+                    | Self::Rejected
+                    | Self::Duplicate
             ),
             Self::Resolved | Self::Rejected | Self::Duplicate => matches!(target, Self::Open),
         }
@@ -106,6 +126,17 @@ impl RequirementStatus {
     pub fn is_terminal(self) -> bool {
         matches!(self, Self::Resolved | Self::Rejected | Self::Duplicate)
     }
+
+    pub fn clears_lease(self) -> bool {
+        matches!(
+            self,
+            Self::Resolved
+                | Self::Rejected
+                | Self::Duplicate
+                | Self::NeedsClarification
+                | Self::AwaitingApproval
+        )
+    }
 }
 
 impl std::fmt::Display for RequirementStatus {
@@ -113,6 +144,8 @@ impl std::fmt::Display for RequirementStatus {
         match self {
             Self::Open => write!(f, "open"),
             Self::Triaging => write!(f, "triaging"),
+            Self::NeedsClarification => write!(f, "needs_clarification"),
+            Self::AwaitingApproval => write!(f, "awaiting_approval"),
             Self::Planned => write!(f, "planned"),
             Self::InProgress => write!(f, "in_progress"),
             Self::Resolved => write!(f, "resolved"),
@@ -128,6 +161,8 @@ impl std::str::FromStr for RequirementStatus {
         match s {
             "open" => Ok(Self::Open),
             "triaging" => Ok(Self::Triaging),
+            "needs_clarification" => Ok(Self::NeedsClarification),
+            "awaiting_approval" => Ok(Self::AwaitingApproval),
             "planned" => Ok(Self::Planned),
             "in_progress" => Ok(Self::InProgress),
             "resolved" => Ok(Self::Resolved),
@@ -334,6 +369,8 @@ pub enum TokenScope {
     Triage,
     #[serde(rename = "issues:read")]
     IssuesRead,
+    #[serde(rename = "issues:write")]
+    IssuesWrite,
 }
 
 impl TokenScope {
@@ -343,6 +380,7 @@ impl TokenScope {
             Self::Write => "write",
             Self::Triage => "triage",
             Self::IssuesRead => "issues:read",
+            Self::IssuesWrite => "issues:write",
         }
     }
 }
@@ -361,6 +399,7 @@ impl std::str::FromStr for TokenScope {
             "write" => Ok(Self::Write),
             "triage" => Ok(Self::Triage),
             "issues:read" => Ok(Self::IssuesRead),
+            "issues:write" => Ok(Self::IssuesWrite),
             other => Err(format!("Unknown token scope: {}", other)),
         }
     }
@@ -482,6 +521,20 @@ pub struct Requirement {
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
     pub resolved_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub claimed_by: Option<String>,
+    #[serde(default)]
+    pub claimed_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub lease_expires_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub acceptance_criteria: Option<String>,
+    #[serde(default)]
+    pub pr_url: Option<String>,
+    #[serde(default)]
+    pub verification_summary: Option<String>,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -529,6 +582,8 @@ pub struct CreateRequirementInput {
     pub context_json: serde_json::Value,
     pub attachments_json: serde_json::Value,
     pub linked_issue_id: Option<String>,
+    pub acceptance_criteria: Option<String>,
+    pub idempotency_key: Option<String>,
     pub actor_type: ActorType,
     pub actor_id: Option<String>,
 }
@@ -543,6 +598,9 @@ pub struct UpdateRequirementInput {
     pub resolution_note: Option<Option<String>>,
     pub discard_reason: Option<Option<String>>,
     pub duplicate_of_id: Option<Option<String>>,
+    pub acceptance_criteria: Option<Option<String>>,
+    pub pr_url: Option<Option<String>>,
+    pub verification_summary: Option<Option<String>>,
     pub archived: Option<bool>,
     pub note: Option<String>,
     pub actor_type: Option<ActorType>,
@@ -583,25 +641,50 @@ pub fn validate_project_slug(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
-/// Validates `repo_url`: strictly `http://` or `https://`, no control chars or whitespace.
-pub fn validate_repo_url(raw: &str) -> Result<String, String> {
+/// Strictly validates an HTTP(S) URL: non-empty host, no userinfo (`@`), no whitespace/control/dangerous unicode.
+pub fn validate_http_url(raw: &str, field: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err("repo_url cannot be empty".to_string());
+        return Err(format!("{field} cannot be empty"));
     }
     if trimmed.len() > MAX_REPO_URL_LEN {
-        return Err("repo_url exceeds max length".to_string());
+        return Err(format!("{field} exceeds max length"));
     }
-    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
-        return Err("repo_url must use https:// or http:// scheme".to_string());
-    }
+    let rest = if let Some(r) = trimmed.strip_prefix("https://") {
+        r
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        r
+    } else {
+        return Err(format!("{field} must use https:// or http:// scheme"));
+    };
     if trimmed
         .chars()
         .any(|c| c.is_control() || c.is_whitespace() || is_dangerous_unicode(c))
     {
-        return Err("repo_url contains disallowed characters".to_string());
+        return Err(format!("{field} contains disallowed characters"));
+    }
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.is_empty() {
+        return Err(format!("{field} must include a host"));
+    }
+    if authority.contains('@') {
+        return Err(format!("{field} must not contain userinfo (@)"));
+    }
+    let host = if authority.starts_with('[') {
+        // IPv6 literal
+        authority.split(']').next().unwrap_or("").trim_start_matches('[')
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    if host.is_empty() {
+        return Err(format!("{field} must include a non-empty host"));
     }
     Ok(trimmed.to_string())
+}
+
+/// Validates `repo_url`: strictly `http://` or `https://`, non-empty host, no userinfo, no control chars or whitespace.
+pub fn validate_repo_url(raw: &str) -> Result<String, String> {
+    validate_http_url(raw, "repo_url")
 }
 
 fn is_dangerous_unicode(c: char) -> bool {

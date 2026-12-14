@@ -116,6 +116,16 @@ pub struct Issue {
     /// 无值时显式 `null`——Web/脚本靠「键存在」判断能力，不必区分新老上报形态。
     #[serde(default)]
     pub trace_id: Option<String>,
+    #[serde(default)]
+    pub claimed_by: Option<String>,
+    #[serde(default)]
+    pub claimed_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub lease_expires_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub resolution_note: Option<String>,
+    #[serde(default)]
+    pub resolution_pr_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

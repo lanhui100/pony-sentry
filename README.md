@@ -187,6 +187,15 @@ Web 产物**不再内嵌 ADMIN_TOKEN**，也不使用 localStorage 保存静态�
 **retention（契约 R11.1）**：进程启动 30s 后首轮，此后每 24h 分批（5000 行/批，批间释放事务）
 删除过期 `events`；`issues` 聚合行永久保留、`count` 不回退。
 
+
+## Agent 编排、Device Flow 授权与 Issue 直接修复
+
+- **Device Flow 授权**：未配置令牌或权限不足（`401` / `403 insufficient_scope`）时，Skill（`req_client.py`）会输出结构化 `auth_required` 引导；Agent 可执行 `auth login --project <slug> --scopes ... --wait` 生成用户确认链接（`/#/authorize?code=XXXX-XXXX`）。管理员在控制台使用手动 `ADMIN_TOKEN` 会话批准后，令牌将原子写入 `~/.config/ponysentry/<project>.env`（`0600`）。
+  - 环境变量：`CONSOLE_BASE_URL`（可选，校验为 `http(s)://` 且无 query/fragment/userinfo，用于拼接 `verification_uri_complete`）与 `TRUSTED_PROXY_CIDRS`（可选，仅受信任反代链路提取最右侧非可信 `X-Forwarded-For`）。
+- **统一工作队列**：`GET /api/v1/agent/projects/:slug/work-queue` 聚合可处理的运行时 `issues` 与 `requirements`，按优先级与时间排序。
+- **Issue 直接 Bug Fix**：持有 `issues:write` scope 的 Agent 可直接读取 Issue 与事件（`GET issues/:id`、`GET issues/:id/events`），通过原子租约（`claim` / `heartbeat` / `release`）认领并回写 `resolution_note` / `resolution_pr_url` 后关闭为 `resolved`，无需先转化为需求。
+- **人审闸门**：来自 `untrusted_external` 或命中 `risk_flags` 的需求默认处于 `open`/`needs_clarification`/`awaiting_approval`，Agent 无法直接流转至 `planned`/`in_progress`/`resolved`，须由管理员在控制台审阅并批准进入排期。
+
 ## limitations
 
 - **历史 v2 issue 分组冻结**：v3 指纹含 `environment`，新事件不会与历史（v2 指纹）issue 合并，

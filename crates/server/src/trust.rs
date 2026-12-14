@@ -21,6 +21,7 @@ use tracing::{info, warn};
 pub const DEFAULT_TRUSTED_CIDRS: &str = "100.64.0.0/10,fd7a:115c:a1e0::/48";
 
 /// 一个已解析的 CIDR 段。
+#[derive(Clone)]
 pub struct Cidr {
     net: IpAddr,
     prefix_len: u8,

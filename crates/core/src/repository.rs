@@ -20,6 +20,10 @@ pub enum RepositoryError {
     Validation(String),
     #[error("Conflict: {0}")]
     Conflict(String),
+    #[error("Forbidden: {0}")]
+    Forbidden(String),
+    #[error("Too many requests: {0}")]
+    TooManyRequests(String),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -78,7 +82,7 @@ pub struct UpsertIssueResult {
 }
 
 #[async_trait]
-pub trait IssueRepository: IssueGovernanceRepository + RequirementRepository + Send + Sync {
+pub trait IssueRepository: IssueGovernanceRepository + RequirementRepository + AgentWorkRepository + Send + Sync {
     async fn record_event_and_upsert_issue(
         &self,
         record: NewEventRecord<'_>,
@@ -552,4 +556,122 @@ pub trait RequirementRepository: Send + Sync {
         issue_id: &str,
         input: crate::requirements::PromoteIssueInput,
     ) -> Result<crate::requirements::Requirement, RepositoryError>;
+}
+
+#[async_trait]
+pub trait AgentWorkRepository: Send + Sync {
+    // --- Device Flow Authorization ---
+    async fn create_device_auth_request(
+        &self,
+        input: crate::agent_work::CreateDeviceAuthInput,
+    ) -> Result<crate::agent_work::CreatedDeviceAuth, RepositoryError>;
+
+    async fn find_device_auth_by_hash(
+        &self,
+        device_code_hash: &str,
+    ) -> Result<Option<crate::agent_work::DeviceAuthRequest>, RepositoryError>;
+
+    async fn get_device_auth_by_user_code(
+        &self,
+        user_code: &str,
+    ) -> Result<crate::agent_work::DeviceAuthRequest, RepositoryError>;
+
+    async fn list_pending_device_auth_requests(
+        &self,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<crate::agent_work::DeviceAuthRequest>, RepositoryError>;
+
+    async fn approve_device_auth_request(
+        &self,
+        input: crate::agent_work::ApproveDeviceAuthInput,
+    ) -> Result<crate::agent_work::ApprovedDeviceAuthResult, RepositoryError>;
+
+    async fn deny_device_auth_request(
+        &self,
+        user_code: &str,
+        now: DateTime<Utc>,
+    ) -> Result<crate::agent_work::DeviceAuthRequest, RepositoryError>;
+
+    async fn consume_device_auth_request(
+        &self,
+        device_code_hash: &str,
+        now: DateTime<Utc>,
+    ) -> Result<crate::agent_work::ConsumeDeviceAuthOutcome, RepositoryError>;
+
+    // --- Agent Direct Issue Bug-Fix & Lease ---
+    async fn get_project_issue(
+        &self,
+        project_slug: &str,
+        issue_id: &str,
+    ) -> Result<Issue, RepositoryError>;
+
+    async fn list_project_issue_events_page(
+        &self,
+        project_slug: &str,
+        issue_id: &str,
+        limit: i64,
+        cursor: Option<IssueEventsCursor>,
+        order: IssueEventsOrder,
+    ) -> Result<(Vec<Event>, i64), RepositoryError>;
+
+    async fn claim_issue(
+        &self,
+        project_slug: &str,
+        issue_id: &str,
+        input: crate::agent_work::LeaseClaimInput,
+    ) -> Result<Issue, RepositoryError>;
+
+    async fn heartbeat_issue(
+        &self,
+        project_slug: &str,
+        issue_id: &str,
+        input: crate::agent_work::LeaseHeartbeatInput,
+    ) -> Result<Issue, RepositoryError>;
+
+    async fn release_issue(
+        &self,
+        project_slug: &str,
+        issue_id: &str,
+        input: crate::agent_work::LeaseReleaseInput,
+    ) -> Result<Issue, RepositoryError>;
+
+    async fn patch_project_issue(
+        &self,
+        project_slug: &str,
+        issue_id: &str,
+        input: crate::agent_work::AgentPatchIssueInput,
+    ) -> Result<Issue, RepositoryError>;
+
+    // --- Agent Requirement Lease & Idempotent Create ---
+    async fn create_requirement_idempotent(
+        &self,
+        input: crate::requirements::CreateRequirementInput,
+    ) -> Result<crate::agent_work::CreateRequirementOutcome, RepositoryError>;
+
+    async fn claim_requirement(
+        &self,
+        project_slug: &str,
+        requirement_id: &str,
+        input: crate::agent_work::LeaseClaimInput,
+    ) -> Result<crate::requirements::Requirement, RepositoryError>;
+
+    async fn heartbeat_requirement(
+        &self,
+        project_slug: &str,
+        requirement_id: &str,
+        input: crate::agent_work::LeaseHeartbeatInput,
+    ) -> Result<crate::requirements::Requirement, RepositoryError>;
+
+    async fn release_requirement(
+        &self,
+        project_slug: &str,
+        requirement_id: &str,
+        input: crate::agent_work::LeaseReleaseInput,
+    ) -> Result<crate::requirements::Requirement, RepositoryError>;
+
+    // --- Unified Work Queue ---
+    async fn list_work_queue_candidates(
+        &self,
+        query: &crate::agent_work::WorkQueueQuery,
+    ) -> Result<(Vec<Issue>, Vec<crate::requirements::Requirement>), RepositoryError>;
 }

@@ -1,4 +1,7 @@
-use crate::routes::{internal_error, json_rejection_response, AdminCredential, AppState};
+use crate::routes::{
+    decode_events_cursor, derived_error_type, derived_trace_id, encode_events_cursor,
+    event_created_at_raw, internal_error, json_rejection_response, AdminCredential, AppState,
+};
 use crate::session::SessionOrigin;
 use axum::{
     body::Body,
@@ -12,6 +15,8 @@ use axum::{
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use pony_sentry_core::{
+    build_work_queue_items, clamp_lease_secs,
+    models::{IssueEventsEnvelope, IssueEventsOrder, IssueStatus},
     repository::{IssueFilter, RepositoryError},
     requirements::{
         constant_time_eq, hash_token, is_valid_project_token_format, validate_project_slug,
@@ -20,7 +25,10 @@ use pony_sentry_core::{
         RequirementKind, RequirementPriority, RequirementSource, RequirementStatus,
         TokenAuthRecord, TokenScope, TrustLevel, UpdateRequirementInput,
     },
+    AgentPatchIssueInput, LeaseClaimInput, LeaseHeartbeatInput, LeaseReleaseInput,
+    WorkQueueQuery, WorkQueueResponse,
 };
+use pony_sentry_ingest::SanitizationPipeline;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -47,9 +55,35 @@ fn map_repo_err(context: &'static str, err: RepositoryError) -> Response {
         RepositoryError::InvalidTransition { .. } | RepositoryError::Validation(_) => {
             (StatusCode::BAD_REQUEST, "Bad request").into_response()
         }
-        RepositoryError::Conflict(_) => (StatusCode::CONFLICT, "Conflict").into_response(),
+        RepositoryError::Forbidden(_) => (StatusCode::FORBIDDEN, "Forbidden").into_response(),
+        RepositoryError::TooManyRequests(_) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "error": "too_many_requests" })),
+        )
+            .into_response(),
+        RepositoryError::Conflict(msg) => {
+            if let Some(lease_exp) = msg.strip_prefix("already_claimed|") {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(json!({
+                        "error": "already_claimed",
+                        "lease_expires_at": lease_exp,
+                    })),
+                )
+                    .into_response();
+            }
+            (StatusCode::CONFLICT, "Conflict").into_response()
+        }
         RepositoryError::Database(e) => internal_error(context, e).into_response(),
     }
+}
+
+fn redact_opt_str(val: Option<String>) -> Option<String> {
+    val.map(|s| SanitizationPipeline::redact_secrets_only(&s))
+}
+
+fn redact_double_opt_str(val: Option<Option<String>>) -> Option<Option<String>> {
+    val.map(|inner| inner.map(|s| SanitizationPipeline::redact_secrets_only(&s)))
 }
 
 fn is_non_empty_attachments(val: &Option<serde_json::Value>) -> bool {
@@ -118,6 +152,10 @@ pub struct CreateRequirementRequest {
     pub attachments_json: Option<serde_json::Value>,
     #[serde(default)]
     pub linked_issue_id: Option<String>,
+    #[serde(default)]
+    pub acceptance_criteria: Option<String>,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -138,10 +176,83 @@ pub struct UpdateRequirementRequest {
     pub discard_reason: Option<Option<String>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub duplicate_of_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub acceptance_criteria: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub pr_url: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub verification_summary: Option<Option<String>>,
     #[serde(default)]
     pub archived: Option<bool>,
     #[serde(default)]
     pub note: Option<String>,
+}
+
+#[allow(clippy::result_large_err)]
+fn parse_optional_json<T: serde::de::DeserializeOwned + Default>(
+    body: axum::body::Bytes,
+) -> Result<T, Response> {
+    if body.is_empty() {
+        return Ok(T::default());
+    }
+    serde_json::from_slice(&body).map_err(|err| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "invalid_json",
+                "message": err.to_string(),
+            })),
+        )
+            .into_response()
+    })
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct LeaseClaimRequest {
+    #[serde(default)]
+    pub lease_secs: Option<i64>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct LeaseReleaseRequest {
+    #[serde(default)]
+    pub reopen: bool,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct AgentPatchIssueRequest {
+    #[serde(default)]
+    pub status: Option<IssueStatus>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub assigned_to: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub resolution_note: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub resolution_pr_url: Option<Option<String>>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct AgentIssueEventsQuery {
+    #[serde(default)]
+    pub limit: Option<i64>,
+    #[serde(default)]
+    pub cursor: Option<String>,
+    #[serde(default)]
+    pub order: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct WorkQueueHttpQuery {
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub include_issues: Option<bool>,
+    #[serde(default)]
+    pub include_requirements: Option<bool>,
+    #[serde(default)]
+    pub updated_since: Option<String>,
+    #[serde(default)]
+    pub only_unclaimed: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -446,20 +557,25 @@ async fn handle_admin_create_requirement(
     } else {
         TrustLevel::TrustedInternal
     };
+    let context_redacted = SanitizationPipeline::redact_secrets_in_json(
+        &req.context_json.unwrap_or_else(|| json!({})),
+    );
     match state
         .repo
         .create_requirement(CreateRequirementInput {
             project_slug: slug,
             kind: req.kind,
-            title: req.title,
-            description: req.description,
+            title: SanitizationPipeline::redact_secrets_only(&req.title),
+            description: SanitizationPipeline::redact_secrets_only(&req.description),
             priority: req.priority,
             source,
             trust_level,
-            reporter: req.reporter,
-            context_json: req.context_json.unwrap_or_else(|| json!({})),
+            reporter: redact_opt_str(req.reporter),
+            context_json: context_redacted,
             attachments_json: req.attachments_json.unwrap_or_else(|| json!([])),
             linked_issue_id: req.linked_issue_id,
+            acceptance_criteria: redact_opt_str(req.acceptance_criteria),
+            idempotency_key: req.idempotency_key,
             actor_type: ActorType::Admin,
             actor_id: Some("console_admin".to_string()),
         })
@@ -496,13 +612,16 @@ async fn handle_admin_update_requirement(
                 status: req.status,
                 priority: req.priority,
                 ai_decision: req.ai_decision,
-                ai_summary: req.ai_summary,
+                ai_summary: redact_double_opt_str(req.ai_summary),
                 backlog_ref: req.backlog_ref,
-                resolution_note: req.resolution_note,
-                discard_reason: req.discard_reason,
+                resolution_note: redact_double_opt_str(req.resolution_note),
+                discard_reason: redact_double_opt_str(req.discard_reason),
                 duplicate_of_id: req.duplicate_of_id,
+                acceptance_criteria: redact_double_opt_str(req.acceptance_criteria),
+                pr_url: req.pr_url,
+                verification_summary: redact_double_opt_str(req.verification_summary),
                 archived: req.archived,
-                note: req.note,
+                note: redact_opt_str(req.note),
                 actor_type: Some(ActorType::Admin),
                 actor_id: Some("console_admin".to_string()),
             },
@@ -539,7 +658,7 @@ async fn handle_admin_add_event(
             CreateRequirementEventInput {
                 actor_type: ActorType::Admin,
                 actor_id: Some("console_admin".to_string()),
-                note: req.note,
+                note: SanitizationPipeline::redact_secrets_only(&req.note),
             },
         )
         .await
@@ -553,15 +672,14 @@ async fn handle_promote_issue(
     State(state): State<AppState>,
     cred: Option<Extension<AdminCredential>>,
     Path(issue_id): Path<String>,
-    payload: Option<Result<Json<PromoteIssueRequest>, JsonRejection>>,
+    raw_body: axum::body::Bytes,
 ) -> Response {
     if let Err(resp) = require_strict_admin(cred.as_ref()) {
         return resp.into_response();
     }
-    let req = match payload {
-        None => PromoteIssueRequest::default(),
-        Some(Ok(Json(v))) => v,
-        Some(Err(rej)) => return json_rejection_response(rej).into_response(),
+    let req: PromoteIssueRequest = match parse_optional_json(raw_body) {
+        Ok(v) => v,
+        Err(resp) => return resp,
     };
     match state
         .repo
@@ -587,6 +705,10 @@ async fn handle_promote_issue(
 pub fn agent_requirement_routes(state: AppState) -> Router<AppState> {
     Router::new()
         .route(
+            "/api/v1/agent/projects/:slug/work-queue",
+            get(handle_agent_work_queue),
+        )
+        .route(
             "/api/v1/agent/projects/:slug/requirements",
             get(handle_agent_list_requirements).post(handle_agent_create_requirement),
         )
@@ -599,8 +721,40 @@ pub fn agent_requirement_routes(state: AppState) -> Router<AppState> {
             post(handle_agent_add_event),
         )
         .route(
+            "/api/v1/agent/projects/:slug/requirements/:id/claim",
+            post(handle_agent_claim_requirement),
+        )
+        .route(
+            "/api/v1/agent/projects/:slug/requirements/:id/heartbeat",
+            post(handle_agent_heartbeat_requirement),
+        )
+        .route(
+            "/api/v1/agent/projects/:slug/requirements/:id/release",
+            post(handle_agent_release_requirement),
+        )
+        .route(
             "/api/v1/agent/projects/:slug/issues",
             get(handle_agent_list_issues),
+        )
+        .route(
+            "/api/v1/agent/projects/:slug/issues/:id",
+            get(handle_agent_get_issue).patch(handle_agent_patch_issue),
+        )
+        .route(
+            "/api/v1/agent/projects/:slug/issues/:id/events",
+            get(handle_agent_get_issue_events),
+        )
+        .route(
+            "/api/v1/agent/projects/:slug/issues/:id/claim",
+            post(handle_agent_claim_issue),
+        )
+        .route(
+            "/api/v1/agent/projects/:slug/issues/:id/heartbeat",
+            post(handle_agent_heartbeat_issue),
+        )
+        .route(
+            "/api/v1/agent/projects/:slug/issues/:id/release",
+            post(handle_agent_release_issue),
         )
         .layer(DefaultBodyLimit::max(REQUIREMENT_BODY_LIMIT))
         .route_layer(middleware::from_fn_with_state(
@@ -660,18 +814,27 @@ async fn project_token_auth_middleware(
     next.run(request).await
 }
 
+#[allow(clippy::result_large_err)]
 fn verify_project_and_scope(
     token: &TokenAuthRecord,
     slug: &str,
     allowed_scopes: &[TokenScope],
-) -> Result<String, (StatusCode, &'static str)> {
-    let valid_slug =
-        validate_project_slug(slug).map_err(|_| (StatusCode::BAD_REQUEST, "Bad request"))?;
+) -> Result<String, Response> {
+    let valid_slug = validate_project_slug(slug)
+        .map_err(|_| (StatusCode::BAD_REQUEST, "Bad request").into_response())?;
     if token.project_slug != valid_slug {
-        return Err((StatusCode::FORBIDDEN, "Forbidden"));
+        return Err((StatusCode::FORBIDDEN, "Forbidden").into_response());
     }
     if !allowed_scopes.iter().any(|s| token.has_scope(*s)) {
-        return Err((StatusCode::FORBIDDEN, "Forbidden"));
+        let required: Vec<&'static str> = allowed_scopes.iter().map(|s| s.as_str()).collect();
+        return Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({
+                "error": "insufficient_scope",
+                "required_scopes": required,
+            })),
+        )
+            .into_response());
     }
     Ok(valid_slug)
 }
@@ -763,26 +926,54 @@ async fn handle_agent_create_requirement(
         )
     };
 
+    let actor_id_str = format!("token:{}", token.id);
+    let context_redacted = SanitizationPipeline::redact_secrets_in_json(
+        &req.context_json.unwrap_or_else(|| json!({})),
+    );
     match state
         .repo
-        .create_requirement(CreateRequirementInput {
+        .create_requirement_idempotent(CreateRequirementInput {
             project_slug: valid_slug,
             kind: req.kind,
-            title: req.title,
-            description: req.description,
+            title: SanitizationPipeline::redact_secrets_only(&req.title),
+            description: SanitizationPipeline::redact_secrets_only(&req.description),
             priority,
             source,
             trust_level,
-            reporter: req.reporter,
-            context_json: req.context_json.unwrap_or_else(|| json!({})),
+            reporter: redact_opt_str(req.reporter),
+            context_json: context_redacted,
             attachments_json: json!([]),
             linked_issue_id,
+            acceptance_criteria: redact_opt_str(req.acceptance_criteria),
+            idempotency_key: req.idempotency_key,
             actor_type,
-            actor_id: Some(format!("token:{}", token.id)),
+            actor_id: Some(actor_id_str.clone()),
         })
         .await
     {
-        Ok(created) => (StatusCode::CREATED, Json(created)).into_response(),
+        Ok(outcome) if !outcome.deduplicated => {
+            (StatusCode::CREATED, Json(outcome.requirement)).into_response()
+        }
+        Ok(outcome) => {
+            if is_triage {
+                (StatusCode::OK, Json(outcome.requirement)).into_response()
+            } else if outcome.creator_actor_id.as_deref() == Some(actor_id_str.as_str())
+                && outcome.requirement.trust_level == TrustLevel::UntrustedExternal
+            {
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "id": outcome.requirement.id,
+                        "seq_no": outcome.requirement.seq_no,
+                        "status": outcome.requirement.status,
+                        "deduplicated": true,
+                    })),
+                )
+                    .into_response()
+            } else {
+                (StatusCode::CONFLICT, "Conflict").into_response()
+            }
+        }
         Err(e) => map_repo_err("agent_create_requirement", e),
     }
 }
@@ -810,13 +1001,16 @@ async fn handle_agent_update_requirement(
                 status: req.status,
                 priority: req.priority,
                 ai_decision: req.ai_decision,
-                ai_summary: req.ai_summary,
+                ai_summary: redact_double_opt_str(req.ai_summary),
                 backlog_ref: req.backlog_ref,
-                resolution_note: req.resolution_note,
-                discard_reason: req.discard_reason,
+                resolution_note: redact_double_opt_str(req.resolution_note),
+                discard_reason: redact_double_opt_str(req.discard_reason),
                 duplicate_of_id: req.duplicate_of_id,
+                acceptance_criteria: redact_double_opt_str(req.acceptance_criteria),
+                pr_url: req.pr_url,
+                verification_summary: redact_double_opt_str(req.verification_summary),
                 archived: None,
-                note: req.note,
+                note: redact_opt_str(req.note),
                 actor_type: Some(ActorType::Agent),
                 actor_id: Some(format!("token:{}", token.id)),
             },
@@ -850,7 +1044,7 @@ async fn handle_agent_add_event(
             CreateRequirementEventInput {
                 actor_type: ActorType::Agent,
                 actor_id: Some(format!("token:{}", token.id)),
-                note: req.note,
+                note: SanitizationPipeline::redact_secrets_only(&req.note),
             },
         )
         .await
@@ -907,5 +1101,415 @@ async fn handle_agent_list_issues(
     match state.repo.list_issues(filter).await {
         Ok(issues) => Json(issues).into_response(),
         Err(e) => map_repo_err("agent_list_issues", e),
+    }
+}
+
+async fn handle_agent_claim_requirement(
+    State(state): State<AppState>,
+    Extension(AuthenticatedProjectToken(token)): Extension<AuthenticatedProjectToken>,
+    Path((slug, id)): Path<(String, String)>,
+    raw_body: axum::body::Bytes,
+) -> Response {
+    let valid_slug = match verify_project_and_scope(&token, &slug, &[TokenScope::Triage]) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let body: LeaseClaimRequest = match parse_optional_json(raw_body) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    match state
+        .repo
+        .claim_requirement(
+            &valid_slug,
+            &id,
+            LeaseClaimInput {
+                actor_id: format!("token:{}", token.id),
+                lease_secs: clamp_lease_secs(body.lease_secs),
+                now: Utc::now(),
+            },
+        )
+        .await
+    {
+        Ok(req) => Json(req).into_response(),
+        Err(e) => map_repo_err("agent_claim_requirement", e),
+    }
+}
+
+async fn handle_agent_heartbeat_requirement(
+    State(state): State<AppState>,
+    Extension(AuthenticatedProjectToken(token)): Extension<AuthenticatedProjectToken>,
+    Path((slug, id)): Path<(String, String)>,
+    raw_body: axum::body::Bytes,
+) -> Response {
+    let valid_slug = match verify_project_and_scope(&token, &slug, &[TokenScope::Triage]) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let body: LeaseClaimRequest = match parse_optional_json(raw_body) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    match state
+        .repo
+        .heartbeat_requirement(
+            &valid_slug,
+            &id,
+            LeaseHeartbeatInput {
+                actor_id: format!("token:{}", token.id),
+                lease_secs: clamp_lease_secs(body.lease_secs),
+                now: Utc::now(),
+            },
+        )
+        .await
+    {
+        Ok(req) => Json(req).into_response(),
+        Err(e) => map_repo_err("agent_heartbeat_requirement", e),
+    }
+}
+
+async fn handle_agent_release_requirement(
+    State(state): State<AppState>,
+    Extension(AuthenticatedProjectToken(token)): Extension<AuthenticatedProjectToken>,
+    Path((slug, id)): Path<(String, String)>,
+    raw_body: axum::body::Bytes,
+) -> Response {
+    let valid_slug = match verify_project_and_scope(&token, &slug, &[TokenScope::Triage]) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let body: LeaseReleaseRequest = match parse_optional_json(raw_body) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    match state
+        .repo
+        .release_requirement(
+            &valid_slug,
+            &id,
+            LeaseReleaseInput {
+                actor_id: format!("token:{}", token.id),
+                reopen: body.reopen,
+                now: Utc::now(),
+            },
+        )
+        .await
+    {
+        Ok(req) => Json(req).into_response(),
+        Err(e) => map_repo_err("agent_release_requirement", e),
+    }
+}
+
+async fn handle_agent_get_issue(
+    State(state): State<AppState>,
+    Extension(AuthenticatedProjectToken(token)): Extension<AuthenticatedProjectToken>,
+    Path((slug, id)): Path<(String, String)>,
+) -> Response {
+    let valid_slug = match verify_project_and_scope(&token, &slug, &[TokenScope::IssuesRead]) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let mut issue = match state.repo.get_project_issue(&valid_slug, &id).await {
+        Ok(i) => i,
+        Err(e) => return map_repo_err("agent_get_issue", e),
+    };
+    let latest_payload = state
+        .repo
+        .get_events_for_issue(&id, 1)
+        .await
+        .ok()
+        .and_then(|events| events.first().map(|e| e.payload.clone()));
+    issue.trace_id = latest_payload.as_ref().and_then(derived_trace_id);
+
+    let mut value = match serde_json::to_value(&issue) {
+        Ok(v) => v,
+        Err(e) => return internal_error("serialize_agent_issue", e).into_response(),
+    };
+    if let Some(error_type) = latest_payload.as_ref().and_then(derived_error_type) {
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert("error_type".to_string(), json!(error_type));
+        }
+    }
+    Json(value).into_response()
+}
+
+async fn handle_agent_get_issue_events(
+    State(state): State<AppState>,
+    Extension(AuthenticatedProjectToken(token)): Extension<AuthenticatedProjectToken>,
+    Path((slug, id)): Path<(String, String)>,
+    Query(query): Query<AgentIssueEventsQuery>,
+) -> Response {
+    let valid_slug = match verify_project_and_scope(&token, &slug, &[TokenScope::IssuesRead]) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let limit = match query.limit {
+        Some(v) if v <= 0 => return (StatusCode::BAD_REQUEST, "Bad request").into_response(),
+        Some(v) => v.clamp(1, 50),
+        None => 10,
+    };
+    let order = match query.order.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None | Some("desc") => IssueEventsOrder::Desc,
+        Some("asc") => IssueEventsOrder::Asc,
+        Some(_) => return (StatusCode::BAD_REQUEST, "Bad request").into_response(),
+    };
+    let cursor = match query
+        .cursor
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None => None,
+        Some(raw) => match decode_events_cursor(raw) {
+            Some(c) => Some(c),
+            None => return (StatusCode::BAD_REQUEST, "Bad request").into_response(),
+        },
+    };
+
+    let (events, total) = match state
+        .repo
+        .list_project_issue_events_page(&valid_slug, &id, limit, cursor, order)
+        .await
+    {
+        Ok(res) => res,
+        Err(e) => return map_repo_err("agent_get_issue_events", e),
+    };
+
+    let mut next_cursor: Option<String> = None;
+    let has_more = match events.last() {
+        Some(last) if events.len() as i64 == limit => {
+            let probe = pony_sentry_core::models::IssueEventsCursor {
+                created_at: event_created_at_raw(last),
+                id: last.id.clone(),
+            };
+            match state
+                .repo
+                .list_project_issue_events_page(&valid_slug, &id, 1, Some(probe), order)
+                .await
+            {
+                Ok((probe_rows, _)) => {
+                    let more = !probe_rows.is_empty();
+                    if more {
+                        next_cursor = encode_events_cursor(last);
+                    }
+                    more
+                }
+                Err(e) => return map_repo_err("agent_get_issue_events_probe", e),
+            }
+        }
+        _ => false,
+    };
+
+    Json(IssueEventsEnvelope {
+        items: events,
+        total,
+        limit,
+        next_cursor,
+        has_more,
+    })
+    .into_response()
+}
+
+async fn handle_agent_claim_issue(
+    State(state): State<AppState>,
+    Extension(AuthenticatedProjectToken(token)): Extension<AuthenticatedProjectToken>,
+    Path((slug, id)): Path<(String, String)>,
+    raw_body: axum::body::Bytes,
+) -> Response {
+    let valid_slug = match verify_project_and_scope(&token, &slug, &[TokenScope::IssuesWrite]) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let body: LeaseClaimRequest = match parse_optional_json(raw_body) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    match state
+        .repo
+        .claim_issue(
+            &valid_slug,
+            &id,
+            LeaseClaimInput {
+                actor_id: format!("token:{}", token.id),
+                lease_secs: clamp_lease_secs(body.lease_secs),
+                now: Utc::now(),
+            },
+        )
+        .await
+    {
+        Ok(issue) => Json(issue).into_response(),
+        Err(e) => map_repo_err("agent_claim_issue", e),
+    }
+}
+
+async fn handle_agent_heartbeat_issue(
+    State(state): State<AppState>,
+    Extension(AuthenticatedProjectToken(token)): Extension<AuthenticatedProjectToken>,
+    Path((slug, id)): Path<(String, String)>,
+    raw_body: axum::body::Bytes,
+) -> Response {
+    let valid_slug = match verify_project_and_scope(&token, &slug, &[TokenScope::IssuesWrite]) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let body: LeaseClaimRequest = match parse_optional_json(raw_body) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    match state
+        .repo
+        .heartbeat_issue(
+            &valid_slug,
+            &id,
+            LeaseHeartbeatInput {
+                actor_id: format!("token:{}", token.id),
+                lease_secs: clamp_lease_secs(body.lease_secs),
+                now: Utc::now(),
+            },
+        )
+        .await
+    {
+        Ok(issue) => Json(issue).into_response(),
+        Err(e) => map_repo_err("agent_heartbeat_issue", e),
+    }
+}
+
+async fn handle_agent_release_issue(
+    State(state): State<AppState>,
+    Extension(AuthenticatedProjectToken(token)): Extension<AuthenticatedProjectToken>,
+    Path((slug, id)): Path<(String, String)>,
+    raw_body: axum::body::Bytes,
+) -> Response {
+    let valid_slug = match verify_project_and_scope(&token, &slug, &[TokenScope::IssuesWrite]) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let body: LeaseReleaseRequest = match parse_optional_json(raw_body) {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    match state
+        .repo
+        .release_issue(
+            &valid_slug,
+            &id,
+            LeaseReleaseInput {
+                actor_id: format!("token:{}", token.id),
+                reopen: body.reopen,
+                now: Utc::now(),
+            },
+        )
+        .await
+    {
+        Ok(issue) => Json(issue).into_response(),
+        Err(e) => map_repo_err("agent_release_issue", e),
+    }
+}
+
+async fn handle_agent_patch_issue(
+    State(state): State<AppState>,
+    Extension(AuthenticatedProjectToken(token)): Extension<AuthenticatedProjectToken>,
+    Path((slug, id)): Path<(String, String)>,
+    payload: Result<Json<AgentPatchIssueRequest>, JsonRejection>,
+) -> Response {
+    let valid_slug = match verify_project_and_scope(&token, &slug, &[TokenScope::IssuesWrite]) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let Json(req) = match payload {
+        Ok(v) => v,
+        Err(rej) => return json_rejection_response(rej).into_response(),
+    };
+    match state
+        .repo
+        .patch_project_issue(
+            &valid_slug,
+            &id,
+            AgentPatchIssueInput {
+                status: req.status,
+                assigned_to: req.assigned_to,
+                resolution_note: redact_double_opt_str(req.resolution_note),
+                resolution_pr_url: req.resolution_pr_url,
+                actor_id: format!("token:{}", token.id),
+                now: Utc::now(),
+            },
+        )
+        .await
+    {
+        Ok(issue) => Json(issue).into_response(),
+        Err(e) => map_repo_err("agent_patch_issue", e),
+    }
+}
+
+async fn handle_agent_work_queue(
+    State(state): State<AppState>,
+    Extension(AuthenticatedProjectToken(token)): Extension<AuthenticatedProjectToken>,
+    Path(slug): Path<String>,
+    Query(query): Query<WorkQueueHttpQuery>,
+) -> Response {
+    let valid_slug = match verify_project_and_scope(
+        &token,
+        &slug,
+        &[TokenScope::Read, TokenScope::Triage, TokenScope::IssuesRead],
+    ) {
+        Ok(s) => s,
+        Err(resp) => return resp,
+    };
+    let updated_since = match query
+        .updated_since
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None => None,
+        Some(raw) => match DateTime::parse_from_rfc3339(raw) {
+            Ok(dt) => Some(dt.with_timezone(&Utc)),
+            Err(_) => return (StatusCode::BAD_REQUEST, "Bad request").into_response(),
+        },
+    };
+
+    let want_issues = query.include_issues.unwrap_or(true);
+    let want_reqs = query.include_requirements.unwrap_or(true);
+    let can_issues = token.has_scope(TokenScope::IssuesRead);
+    let can_reqs = token.has_scope(TokenScope::Read) || token.has_scope(TokenScope::Triage);
+
+    let mut omitted_due_to_scope = Vec::new();
+    if want_issues && !can_issues {
+        omitted_due_to_scope.push("issues".to_string());
+    }
+    if want_reqs && !can_reqs {
+        omitted_due_to_scope.push("requirements".to_string());
+    }
+
+    let limit = query.limit.unwrap_or(20).clamp(1, 100);
+    let only_unclaimed = query.only_unclaimed.unwrap_or(true);
+    let now = Utc::now();
+
+    match state
+        .repo
+        .list_work_queue_candidates(&WorkQueueQuery {
+            project_slug: valid_slug,
+            include_issues: want_issues && can_issues,
+            include_requirements: want_reqs && can_reqs,
+            updated_since,
+            only_unclaimed,
+            limit,
+            now,
+        })
+        .await
+    {
+        Ok((issues, requirements)) => {
+            let (items, total_issues, total_requirements) =
+                build_work_queue_items(issues, requirements, now, limit);
+            Json(WorkQueueResponse {
+                items,
+                total_issues,
+                total_requirements,
+                omitted_due_to_scope,
+                generated_at: now,
+            })
+            .into_response()
+        }
+        Err(e) => map_repo_err("agent_work_queue", e),
     }
 }

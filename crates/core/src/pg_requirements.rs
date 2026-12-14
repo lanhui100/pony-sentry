@@ -1,16 +1,16 @@
 use crate::{
+    agent_work::is_agent_transition_blocked_by_approval,
     pg_repository::{to_micros, PgIssueRepository},
-    repository::{RepositoryError, RequirementRepository},
+    repository::{AgentWorkRepository, RepositoryError, RequirementRepository},
     requirements::{
-        detect_risk_flags, generate_project_token, parse_scopes, sanitize_json_value,
-        sanitize_text, serialize_scopes, validate_project_slug, validate_repo_url, ActorType,
+        generate_project_token, parse_scopes, sanitize_text, serialize_scopes, validate_http_url, validate_project_slug,
+        validate_repo_url, ActorType,
         AiDecision, CreateProjectTokenInput, CreateRequirementEventInput, CreateRequirementInput,
         CreateWorkspaceInput, CreatedProjectToken, ProjectTokenRecord, ProjectWorkspace,
         PromoteIssueInput, Requirement, RequirementDetail, RequirementEvent, RequirementEventType,
         RequirementFilter, RequirementKind, RequirementPriority, RequirementSource,
         RequirementStatus, TokenAuthRecord, TrustLevel, UpdateRequirementInput, MAX_ACTOR_ID_LEN,
-        MAX_ATTACHMENTS_JSON_BYTES, MAX_BACKLOG_REF_LEN, MAX_CONTEXT_JSON_BYTES,
-        MAX_DISPLAY_NAME_LEN, MAX_REPORTER_LEN, MAX_TEXT_LEN, MAX_TITLE_LEN, MAX_TOKEN_NAME_LEN,
+        MAX_BACKLOG_REF_LEN, MAX_DISPLAY_NAME_LEN, MAX_TEXT_LEN, MAX_TOKEN_NAME_LEN,
         MAX_WORKSPACE_DESC_LEN,
     },
 };
@@ -19,10 +19,11 @@ use chrono::{DateTime, Utc};
 use sqlx::Row;
 use uuid::Uuid;
 
-const REQUIREMENT_COLUMNS: &str = "id, project_slug, seq_no, kind, title, description, status, \
+pub(crate) const REQUIREMENT_COLUMNS: &str = "id, project_slug, seq_no, kind, title, description, status, \
      priority, source, trust_level, reporter, context_json, attachments_json, linked_issue_id, \
      backlog_ref, ai_decision, ai_summary, resolution_note, discard_reason, duplicate_of_id, \
-     risk_flags_json, archived_at, created_at, updated_at, resolved_at";
+     risk_flags_json, archived_at, created_at, updated_at, resolved_at, \
+     claimed_by, claimed_at, lease_expires_at, acceptance_criteria, pr_url, verification_summary, idempotency_key";
 
 fn workspace_from_row(row: &sqlx::postgres::PgRow) -> ProjectWorkspace {
     ProjectWorkspace {
@@ -50,7 +51,7 @@ fn token_record_from_row(row: &sqlx::postgres::PgRow) -> ProjectTokenRecord {
     }
 }
 
-fn requirement_from_row(row: &sqlx::postgres::PgRow) -> Requirement {
+pub(crate) fn requirement_from_row(row: &sqlx::postgres::PgRow) -> Requirement {
     let kind_raw: String = row.get("kind");
     let status_raw: String = row.get("status");
     let priority_raw: Option<String> = row.get("priority");
@@ -88,6 +89,13 @@ fn requirement_from_row(row: &sqlx::postgres::PgRow) -> Requirement {
         created_at: row.get("created_at"),
         updated_at: row.get("updated_at"),
         resolved_at: row.get("resolved_at"),
+        claimed_by: row.get("claimed_by"),
+        claimed_at: row.get("claimed_at"),
+        lease_expires_at: row.get("lease_expires_at"),
+        acceptance_criteria: row.get("acceptance_criteria"),
+        pr_url: row.get("pr_url"),
+        verification_summary: row.get("verification_summary"),
+        idempotency_key: row.get("idempotency_key"),
     }
 }
 
@@ -418,133 +426,7 @@ impl RequirementRepository for PgIssueRepository {
         &self,
         input: CreateRequirementInput,
     ) -> Result<Requirement, RepositoryError> {
-        let slug =
-            validate_project_slug(&input.project_slug).map_err(RepositoryError::Validation)?;
-        let title = sanitize_text(input.title.trim(), MAX_TITLE_LEN);
-        if title.is_empty() {
-            return Err(RepositoryError::Validation(
-                "title cannot be empty".to_string(),
-            ));
-        }
-        let description = sanitize_text(input.description.trim(), MAX_TEXT_LEN);
-        let reporter = input
-            .reporter
-            .map(|r| sanitize_text(r.trim(), MAX_REPORTER_LEN))
-            .filter(|r| !r.is_empty());
-        let actor_id = input
-            .actor_id
-            .map(|a| sanitize_text(a.trim(), MAX_ACTOR_ID_LEN))
-            .filter(|a| !a.is_empty());
-        let context = sanitize_json_value(&input.context_json, MAX_CONTEXT_JSON_BYTES)
-            .map_err(RepositoryError::Validation)?;
-        let attachments = sanitize_json_value(&input.attachments_json, MAX_ATTACHMENTS_JSON_BYTES)
-            .map_err(RepositoryError::Validation)?;
-        let context_str = serde_json::to_string(&context).unwrap_or_else(|_| "{}".to_string());
-        let attachments_str =
-            serde_json::to_string(&attachments).unwrap_or_else(|_| "[]".to_string());
-        let risk_flags = detect_risk_flags(&[
-            &title,
-            &description,
-            reporter.as_deref().unwrap_or(""),
-            &context_str,
-        ]);
-        let risk_flags_str =
-            serde_json::to_string(&risk_flags).unwrap_or_else(|_| "[]".to_string());
-
-        let mut tx = self.pool.begin().await?;
-
-        // Lock per-project row to serialize seq_no allocation cleanly with zero 23505 retries
-        let locked = sqlx::query("SELECT slug FROM projects WHERE slug = $1 FOR UPDATE")
-            .bind(&slug)
-            .fetch_optional(&mut *tx)
-            .await?;
-        if locked.is_none() {
-            return Err(RepositoryError::NotFound(slug));
-        }
-
-        if let Some(ref issue_id) = input.linked_issue_id {
-            let issue_row = sqlx::query("SELECT project FROM issues WHERE id = $1")
-                .bind(issue_id)
-                .fetch_optional(&mut *tx)
-                .await?;
-            match issue_row {
-                None => {
-                    return Err(RepositoryError::Validation(
-                        "linked_issue_id does not exist".to_string(),
-                    ))
-                }
-                Some(r) => {
-                    let issue_project: Option<String> = r.get("project");
-                    if issue_project.as_deref() != Some(slug.as_str()) {
-                        return Err(RepositoryError::Validation(
-                            "linked_issue_id belongs to a different project".to_string(),
-                        ));
-                    }
-                }
-            }
-        }
-
-        let seq_row = sqlx::query(
-            "SELECT COALESCE(MAX(seq_no), 0) + 1 AS next_seq FROM requirements WHERE project_slug = $1",
-        )
-        .bind(&slug)
-        .fetch_one(&mut *tx)
-        .await?;
-        let seq_no: i64 = seq_row.get("next_seq");
-
-        let id = Uuid::new_v4().to_string();
-        let now = to_micros(Utc::now());
-        let priority_str = input.priority.map(|p| p.to_string());
-
-        sqlx::query(
-            "INSERT INTO requirements
-             (id, project_slug, seq_no, kind, title, description, status, priority, source,
-              trust_level, reporter, context_json, attachments_json, linked_issue_id,
-              backlog_ref, ai_decision, ai_summary, resolution_note, discard_reason,
-              duplicate_of_id, risk_flags_json, archived_at, created_at, updated_at, resolved_at)
-             VALUES ($1, $2, $3, $4, $5, $6, 'open', $7, $8, $9, $10, $11, $12, $13, NULL, NULL, NULL, NULL, NULL, NULL, $14, NULL, $15, $16, NULL)",
-        )
-        .bind(&id)
-        .bind(&slug)
-        .bind(seq_no)
-        .bind(input.kind.to_string())
-        .bind(&title)
-        .bind(&description)
-        .bind(&priority_str)
-        .bind(input.source.to_string())
-        .bind(input.trust_level.to_string())
-        .bind(&reporter)
-        .bind(&context_str)
-        .bind(&attachments_str)
-        .bind(&input.linked_issue_id)
-        .bind(&risk_flags_str)
-        .bind(now)
-        .bind(now)
-        .execute(&mut *tx)
-        .await?;
-
-        sqlx::query(
-            "INSERT INTO requirement_events
-             (id, requirement_id, actor_type, actor_id, event_type, from_status, to_status, note, created_at)
-             VALUES ($1, $2, $3, $4, 'created', NULL, 'open', NULL, $5)",
-        )
-        .bind(Uuid::new_v4().to_string())
-        .bind(&id)
-        .bind(input.actor_type.to_string())
-        .bind(&actor_id)
-        .bind(now)
-        .execute(&mut *tx)
-        .await?;
-
-        let row = sqlx::query(&format!(
-            "SELECT {REQUIREMENT_COLUMNS} FROM requirements WHERE id = $1"
-        ))
-        .bind(&id)
-        .fetch_one(&mut *tx)
-        .await?;
-
-        tx.commit().await?;
-        Ok(requirement_from_row(&row))
+        Ok(self.create_requirement_idempotent(input).await?.requirement)
     }
 
     async fn update_requirement(
@@ -563,6 +445,8 @@ impl RequirementRepository for PgIssueRepository {
         .await?
         .ok_or_else(|| RepositoryError::NotFound(id.to_string()))?;
         let current = requirement_from_row(&row);
+        let now = to_micros(Utc::now());
+        let actor_type_eff = input.actor_type.unwrap_or(ActorType::Admin);
 
         let next_status = input.status.unwrap_or(current.status);
         if !current.status.can_transition_to(next_status) {
@@ -570,6 +454,32 @@ impl RequirementRepository for PgIssueRepository {
                 from: current.status.to_string(),
                 to: next_status.to_string(),
             });
+        }
+
+        if actor_type_eff == ActorType::Agent {
+            if current.archived_at.is_some() {
+                return Err(RepositoryError::Validation(
+                    "cannot modify an archived requirement".to_string(),
+                ));
+            }
+            if is_agent_transition_blocked_by_approval(
+                current.trust_level,
+                &current.risk_flags,
+                current.status,
+                next_status,
+            ) {
+                return Err(RepositoryError::Forbidden(
+                    "requirement requires human approval before entering planned, in_progress, or resolved".to_string(),
+                ));
+            }
+            if let (Some(ref holder), Some(exp)) = (&current.claimed_by, current.lease_expires_at) {
+                if exp > now && input.actor_id.as_deref() != Some(holder.as_str()) {
+                    return Err(RepositoryError::Conflict(format!(
+                        "already_claimed|{}",
+                        exp.to_rfc3339()
+                    )));
+                }
+            }
         }
 
         let next_priority = input.priority.unwrap_or(current.priority);
@@ -635,7 +545,34 @@ impl RequirementRepository for PgIssueRepository {
             None => current.duplicate_of_id.clone(),
         };
 
-        let now = to_micros(Utc::now());
+        let next_acceptance_criteria = match &input.acceptance_criteria {
+            Some(Some(s)) => {
+                let cleaned = sanitize_text(s.trim(), MAX_TEXT_LEN);
+                if cleaned.is_empty() { None } else { Some(cleaned) }
+            }
+            Some(None) => None,
+            None => current.acceptance_criteria.clone(),
+        };
+        let next_pr_url = match &input.pr_url {
+            Some(Some(s)) => {
+                let trimmed = s.trim();
+                if trimmed.is_empty() {
+                    None
+                } else {
+                    Some(validate_http_url(trimmed, "pr_url").map_err(RepositoryError::Validation)?)
+                }
+            }
+            Some(None) => None,
+            None => current.pr_url.clone(),
+        };
+        let next_verification_summary = match &input.verification_summary {
+            Some(Some(s)) => {
+                let cleaned = sanitize_text(s.trim(), MAX_TEXT_LEN);
+                if cleaned.is_empty() { None } else { Some(cleaned) }
+            }
+            Some(None) => None,
+            None => current.verification_summary.clone(),
+        };
         let mut next_resolved_at = current.resolved_at;
 
         if current.status.is_terminal() && next_status == RequirementStatus::Open {
@@ -732,12 +669,25 @@ impl RequirementRepository for PgIssueRepository {
             None => current.archived_at,
         };
 
+        let clear_lease = next_status.clears_lease() || next_archived_at.is_some();
+        let (next_claimed_by, next_claimed_at, next_lease_expires_at) = if clear_lease {
+            (None, None, None)
+        } else {
+            (
+                current.claimed_by.clone(),
+                current.claimed_at,
+                current.lease_expires_at,
+            )
+        };
+
         sqlx::query(
             "UPDATE requirements
              SET status = $1, priority = $2, ai_decision = $3, ai_summary = $4, backlog_ref = $5,
                  resolution_note = $6, discard_reason = $7, duplicate_of_id = $8,
-                 archived_at = $9, updated_at = $10, resolved_at = $11
-             WHERE id = $12 AND project_slug = $13",
+                 acceptance_criteria = $9, pr_url = $10, verification_summary = $11,
+                 claimed_by = $12, claimed_at = $13, lease_expires_at = $14,
+                 archived_at = $15, updated_at = $16, resolved_at = $17
+             WHERE id = $18 AND project_slug = $19",
         )
         .bind(next_status.to_string())
         .bind(next_priority.map(|p| p.to_string()))
@@ -747,6 +697,12 @@ impl RequirementRepository for PgIssueRepository {
         .bind(&next_resolution_note)
         .bind(&next_discard_reason)
         .bind(&next_duplicate_of_id)
+        .bind(&next_acceptance_criteria)
+        .bind(&next_pr_url)
+        .bind(&next_verification_summary)
+        .bind(&next_claimed_by)
+        .bind(next_claimed_at)
+        .bind(next_lease_expires_at)
         .bind(next_archived_at)
         .bind(now)
         .bind(next_resolved_at)
@@ -924,6 +880,24 @@ impl RequirementRepository for PgIssueRepository {
             None
         };
 
+        if let Some(ref lid) = linked_issue_id {
+            let existing = sqlx::query(
+                "SELECT id FROM requirements
+                 WHERE linked_issue_id = $1 AND archived_at IS NULL
+                   AND status NOT IN ('resolved', 'rejected', 'duplicate')
+                 LIMIT 1",
+            )
+            .bind(lid)
+            .fetch_optional(&self.pool)
+            .await?;
+            if let Some(row) = existing {
+                let req_id: String = row.get("id");
+                return Err(RepositoryError::Conflict(format!(
+                    "issue already has an active requirement: {req_id}"
+                )));
+            }
+        }
+
         self.create_requirement(CreateRequirementInput {
             project_slug: slug,
             kind: RequirementKind::Bug,
@@ -941,6 +915,8 @@ impl RequirementRepository for PgIssueRepository {
             }),
             attachments_json: serde_json::json!([]),
             linked_issue_id,
+            acceptance_criteria: None,
+            idempotency_key: None,
             actor_type: ActorType::Admin,
             actor_id: input.actor_id,
         })

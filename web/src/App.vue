@@ -54,6 +54,7 @@
 
         <!-- 视图切换 -->
         <Tabs
+          v-if="!authorizeRoute.active"
           v-model="currentView"
           :items="[
             { label: 'Issues', value: 'issues' },
@@ -125,8 +126,19 @@
         </div>
       </div>
 
+      <!-- 视图 0：Agent 设备授权确认 (/authorize) -->
+      <AuthorizeView
+        v-if="authorizeRoute.active"
+        :api-fetch-json="apiFetchJson"
+        :user-code="authorizeRoute.code"
+        :session-origin="sessionOrigin"
+        :format-date="formatDate"
+        @done="exitAuthorizeRoute"
+        @require-manual-login="triggerManualLogin"
+      />
+
       <!-- 视图 1：Issues -->
-      <section v-if="currentView === 'issues'" class="space-y-4">
+      <section v-else-if="currentView === 'issues'" class="space-y-4">
         <!-- KPI 卡片组 -->
         <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
           <Card
@@ -464,8 +476,34 @@
                     <span class="text-stone-300 text-[11px] truncate block">{{ selected.last_release || '-' }}</span>
                   </div>
                   <div>
-                    <span class="text-stone-500 text-[10px] block">指派</span>
-                    <span class="text-stone-300 text-[11px] truncate block">{{ selected.assigned_to || '-' }}</span>
+                    <span class="text-stone-500 text-[10px] block">指派 / 认领</span>
+                    <span class="text-stone-300 text-[11px] truncate block">{{ selected.claimed_by || selected.assigned_to || '-' }}</span>
+                  </div>
+                </div>
+
+                <!-- Agent 修复与租约信息 -->
+                <div
+                  v-if="selected.claimed_by || selected.resolution_note || selected.resolution_pr_url"
+                  class="bg-stone-900/50 border border-stone-800/80 rounded p-2.5 shrink-0 text-xs space-y-1.5"
+                >
+                  <div v-if="selected.claimed_by" class="flex flex-wrap items-center gap-3 font-mono text-[11px] text-amber-300">
+                    <span>租约持有者: {{ selected.claimed_by }}</span>
+                    <span v-if="selected.lease_expires_at" class="text-stone-400">
+                      过期时间: {{ formatDate(selected.lease_expires_at) }}
+                    </span>
+                  </div>
+                  <div v-if="selected.resolution_note" class="text-stone-200 whitespace-pre-wrap break-words">
+                    <span class="text-[10px] font-mono text-stone-400 block">修复说明</span>
+                    {{ selected.resolution_note }}
+                  </div>
+                  <div v-if="isSafeHttpUrl(selected.resolution_pr_url)" class="flex items-center gap-2 font-mono text-[11px]">
+                    <span class="text-stone-400">修复 PR:</span>
+                    <a
+                      :href="selected.resolution_pr_url"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="text-sky-400 hover:underline truncate"
+                    >{{ selected.resolution_pr_url }}</a>
                   </div>
                 </div>
 
@@ -572,11 +610,36 @@ import Tabs from '@/components/ui/Tabs.vue'
 import Skeleton from '@/components/ui/Skeleton.vue'
 import RequirementsView from '@/components/RequirementsView.vue'
 import WorkspacesView from '@/components/WorkspacesView.vue'
+import AuthorizeView from '@/components/AuthorizeView.vue'
 import { classifyLoadFailure, loadFailureDetail } from '@/lib/loadError'
-import { normalizeListPayload } from '@/lib/safeUrl'
+import { isSafeHttpUrl, normalizeListPayload } from '@/lib/safeUrl'
 import { API_TIMEOUT_MS } from '@/lib/apiTimeout'
 
 const currentView = ref('issues')
+
+function parseAuthorizeHash() {
+  const hash = window.location.hash || ''
+  if (!hash.startsWith('#/authorize')) {
+    return { active: false, code: '' }
+  }
+  const qIdx = hash.indexOf('?')
+  const params = new URLSearchParams(qIdx >= 0 ? hash.slice(qIdx + 1) : '')
+  return { active: true, code: (params.get('code') || '').trim().toUpperCase() }
+}
+
+const authorizeRoute = ref(parseAuthorizeHash())
+const syncHashRoute = () => {
+  authorizeRoute.value = parseAuthorizeHash()
+}
+const exitAuthorizeRoute = () => {
+  if (window.location.hash) {
+    window.location.hash = ''
+  }
+  authorizeRoute.value = { active: false, code: '' }
+}
+const triggerManualLogin = () => {
+  logout()
+}
 
 const issues = ref([])
 const projects = ref([])
@@ -606,6 +669,7 @@ const authChecking = ref(true)
 const authRequired = ref(false)
 const sessionCsrf = ref('')
 const sessionExpiresAt = ref('')
+const sessionOrigin = ref('')
 const loginToken = ref('')
 const loginError = ref('')
 const loginPending = ref(false)
@@ -784,6 +848,7 @@ function markAuthRequired() {
   authRequired.value = true
   sessionCsrf.value = ''
   sessionExpiresAt.value = ''
+  sessionOrigin.value = ''
   loadFailures.value = {}
   focusLoginInput()
 }
@@ -791,6 +856,7 @@ function markAuthRequired() {
 function applySession(payload) {
   sessionCsrf.value = payload?.csrf_token || ''
   sessionExpiresAt.value = payload?.expires_at || ''
+  sessionOrigin.value = payload?.session_origin || ''
   authRequired.value = false
 }
 
@@ -1260,10 +1326,12 @@ onMounted(async () => {
     initialLoading.value = false
   }
   window.addEventListener('keydown', handleKeydown)
+  window.addEventListener('hashchange', syncHashRoute)
 })
 
 onUnmounted(() => {
   window.removeEventListener('keydown', handleKeydown)
+  window.removeEventListener('hashchange', syncHashRoute)
   if (healthTimer) clearInterval(healthTimer)
   if (relTimeTimer) clearInterval(relTimeTimer)
   if (checkingDebounceTimer) {

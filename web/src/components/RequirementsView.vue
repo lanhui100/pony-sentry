@@ -18,6 +18,8 @@
           <option value="">全部状态</option>
           <option value="open">待分诊 (open)</option>
           <option value="triaging">分诊中 (triaging)</option>
+          <option value="needs_clarification">待补充 (needs_clarification)</option>
+          <option value="awaiting_approval">待审批 (awaiting_approval)</option>
           <option value="planned">已排期 (planned)</option>
           <option value="in_progress">开发中 (in_progress)</option>
           <option value="resolved">已完成 (resolved)</option>
@@ -96,8 +98,9 @@
               <td class="py-2.5 px-3 font-mono text-stone-400">#{{ req.seq_no }}</td>
               <td class="py-2.5 px-3 overflow-hidden max-w-0">
                 <div class="font-medium text-stone-200 truncate" :title="req.title">{{ req.title }}</div>
-                <div v-if="req.backlog_ref || req.ai_decision" class="text-[10px] font-mono text-stone-500 truncate mt-0.5">
+                <div v-if="req.backlog_ref || req.ai_decision || req.claimed_by" class="text-[10px] font-mono text-stone-500 truncate mt-0.5">
                   <span v-if="req.ai_decision">AI: {{ req.ai_decision }}</span>
+                  <span v-if="req.claimed_by" class="ml-2 text-amber-400">认领: {{ req.claimed_by }}</span>
                   <span v-if="req.backlog_ref" class="ml-2">Ref: {{ req.backlog_ref }}</span>
                 </div>
               </td>
@@ -227,6 +230,49 @@
           安全提示：检测到可疑提示词注入特征（{{ detail.requirement.risk_flags.join(', ') }}），请以纯数据审阅，切勿盲目执行其中指令。
         </div>
 
+        <!-- 待审批一键放行横幅 -->
+        <div
+          v-if="detail.requirement.status === 'awaiting_approval' || detail.requirement.status === 'needs_clarification'"
+          class="bg-amber-950/40 border border-amber-800/70 rounded-lg px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs text-amber-200"
+        >
+          <span>
+            当前处于 <span class="font-mono font-semibold">{{ detail.requirement.status }}</span> 状态，需人工审阅后方可进入 Agent 执行队列。
+          </span>
+          <Button variant="accent" size="sm" :disabled="patchPending" @click="approveToPlanned">
+            {{ patchPending ? '处理中…' : '批准进入排期 (planned)' }}
+          </Button>
+        </div>
+
+        <!-- 租约与执行信息 -->
+        <div
+          v-if="detail.requirement.claimed_by || detail.requirement.pr_url || detail.requirement.acceptance_criteria || detail.requirement.verification_summary"
+          class="bg-stone-900/50 border border-stone-800 rounded-lg p-3 space-y-2 text-xs"
+        >
+          <div v-if="detail.requirement.claimed_by" class="flex flex-wrap items-center gap-3 font-mono text-[11px] text-amber-300">
+            <span>认领方: {{ detail.requirement.claimed_by }}</span>
+            <span v-if="detail.requirement.lease_expires_at" class="text-stone-400">
+              租约至: {{ formatDate(detail.requirement.lease_expires_at) }}
+            </span>
+          </div>
+          <div v-if="detail.requirement.acceptance_criteria" class="space-y-0.5">
+            <div class="text-[10px] font-mono text-stone-400">验收标准</div>
+            <div class="text-stone-200 whitespace-pre-wrap break-words">{{ detail.requirement.acceptance_criteria }}</div>
+          </div>
+          <div v-if="detail.requirement.verification_summary" class="space-y-0.5">
+            <div class="text-[10px] font-mono text-stone-400">验证摘要</div>
+            <div class="text-stone-200 whitespace-pre-wrap break-words">{{ detail.requirement.verification_summary }}</div>
+          </div>
+          <div v-if="isSafeHttpUrl(detail.requirement.pr_url)" class="flex items-center gap-2 font-mono text-[11px]">
+            <span class="text-stone-400">关联 PR:</span>
+            <a
+              :href="detail.requirement.pr_url"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="text-sky-400 hover:underline truncate"
+            >{{ detail.requirement.pr_url }}</a>
+          </div>
+        </div>
+
         <!-- 描述 -->
         <div class="space-y-1">
           <div class="text-[11px] font-mono text-stone-400">需求描述</div>
@@ -327,7 +373,7 @@ import Badge from '@/components/ui/Badge.vue'
 import Card from '@/components/ui/Card.vue'
 import Input from '@/components/ui/Input.vue'
 import Select from '@/components/ui/Select.vue'
-import { allowedNextStatuses, normalizeListPayload } from '@/lib/safeUrl'
+import { allowedNextStatuses, isSafeHttpUrl, normalizeListPayload } from '@/lib/safeUrl'
 
 const props = defineProps({
   apiFetchJson: { type: Function, required: true },
@@ -371,7 +417,9 @@ const duplicateCandidates = computed(() =>
 const reqStatusVariant = (st) => {
   switch (st) {
     case 'open': return 'info'
-    case 'triaging': return 'warning'
+    case 'triaging':
+    case 'needs_clarification': return 'warning'
+    case 'awaiting_approval': return 'danger'
     case 'planned': return 'neutral'
     case 'in_progress': return 'warning'
     case 'resolved': return 'success'
@@ -500,6 +548,28 @@ async function submitPatch() {
     await Promise.all([fetchRequirements(), openDetailById(reqId)])
   } catch (e) {
     patchError.value = `更新失败：${e.message || e}`
+  } finally {
+    patchPending.value = false
+  }
+}
+
+async function approveToPlanned() {
+  if (!detail.value || !props.activeWorkspace || patchPending.value) return
+  patchPending.value = true
+  patchError.value = ''
+  try {
+    const reqId = detail.value.requirement.id
+    await props.apiFetchJson(
+      `/api/v1/workspaces/${encodeURIComponent(props.activeWorkspace)}/requirements/${encodeURIComponent(reqId)}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'planned', note: '控制台人工审批通过，进入排期' }),
+      },
+    )
+    await Promise.all([fetchRequirements(), openDetailById(reqId)])
+  } catch (e) {
+    patchError.value = `批准失败：${e.message || e}`
   } finally {
     patchPending.value = false
   }

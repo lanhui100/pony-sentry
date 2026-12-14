@@ -27,10 +27,12 @@ export function normalizeListPayload(data) {
  * Must match crates/core/src/requirements.rs RequirementStatus::can_transition_to verbatim.
  */
 export const ALLOWED_TRANSITIONS = Object.freeze({
-  open: ['triaging', 'planned', 'in_progress', 'resolved', 'rejected', 'duplicate'],
-  triaging: ['open', 'planned', 'in_progress', 'resolved', 'rejected', 'duplicate'],
-  planned: ['open', 'triaging', 'in_progress', 'resolved', 'rejected', 'duplicate'],
-  in_progress: ['planned', 'resolved', 'rejected', 'duplicate'],
+  open: ['triaging', 'needs_clarification', 'awaiting_approval', 'planned', 'in_progress', 'resolved', 'rejected', 'duplicate'],
+  triaging: ['open', 'needs_clarification', 'awaiting_approval', 'planned', 'in_progress', 'resolved', 'rejected', 'duplicate'],
+  needs_clarification: ['open', 'triaging', 'planned', 'rejected', 'duplicate'],
+  awaiting_approval: ['planned', 'open', 'rejected', 'duplicate'],
+  planned: ['open', 'triaging', 'needs_clarification', 'awaiting_approval', 'in_progress', 'resolved', 'rejected', 'duplicate'],
+  in_progress: ['planned', 'needs_clarification', 'resolved', 'rejected', 'duplicate'],
   resolved: ['open'],
   rejected: ['open'],
   duplicate: ['open'],

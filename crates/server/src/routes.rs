@@ -430,7 +430,20 @@ pub fn create_app_with_state(state: AppState) -> Router {
 /// `trust` 经 `Extension` 层下发：`admin_auth_middleware` 与 `handle_get_session` 各取一份
 /// `Arc<TrustConfig>`。不往 `AppState` 增字段，是因为进程内既有测试以结构体字面量构造它。
 pub fn create_app_with_trust(state: AppState, trust: TrustConfig) -> Router {
+    create_app_with_config(
+        state,
+        trust,
+        crate::agent_auth_routes::AgentAuthConfig::from_env(),
+    )
+}
+
+pub fn create_app_with_config(
+    state: AppState,
+    trust: TrustConfig,
+    agent_auth_config: crate::agent_auth_routes::AgentAuthConfig,
+) -> Router {
     let trust = Arc::new(trust);
+    let agent_auth_config = Arc::new(agent_auth_config);
 
     // 1. Ingest 专用 CORS：仅开放 POST，收敛跨域能力
     let ingest_cors = CorsLayer::new()
@@ -484,6 +497,7 @@ pub fn create_app_with_trust(state: AppState, trust: TrustConfig) -> Router {
         .route("/api/v1/stats", get(handle_get_issue_stats))
         .route("/api/v1/ingest/stats", get(handle_get_ingest_stats))
         .merge(crate::requirement_routes::admin_workspace_routes())
+        .merge(crate::agent_auth_routes::admin_device_auth_routes())
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             admin_auth_middleware,
@@ -494,18 +508,36 @@ pub fn create_app_with_trust(state: AppState, trust: TrustConfig) -> Router {
     Router::new()
         .route(
             "/",
-            get(move || async move { axum::response::Html(html_content) }),
+            get(move || async move {
+                let mut resp = axum::response::Html(html_content).into_response();
+                let headers = resp.headers_mut();
+                headers.insert(
+                    header::X_FRAME_OPTIONS,
+                    HeaderValue::from_static("DENY"),
+                );
+                headers.insert(
+                    header::HeaderName::from_static("content-security-policy"),
+                    HeaderValue::from_static("frame-ancestors 'none'"),
+                );
+                headers.insert(
+                    header::REFERRER_POLICY,
+                    HeaderValue::from_static("no-referrer"),
+                );
+                resp
+            }),
         )
         .route("/healthz", get(handle_healthz))
         .route("/metrics", get(handle_metrics))
         .merge(ingest_routes)
         .merge(auth_routes)
         .merge(admin_routes)
+        .merge(crate::agent_auth_routes::agent_auth_routes())
         .merge(crate::requirement_routes::agent_requirement_routes(
             state.clone(),
         ))
-        // 信任配置：Extension 层置于所有路由之外，鉴权中间件与处理器均可读取。
+        // 信任配置与 Device Flow 配置：Extension 层置于所有路由之外，鉴权中间件与处理器均可读取。
         .layer(Extension(trust))
+        .layer(Extension(agent_auth_config))
         .layer(TimeoutLayer::new(Duration::from_secs(10)))
         .with_state(state)
 }
@@ -650,6 +682,7 @@ async fn handle_create_session(
         &created.token,
         &created.info.csrf_token,
         created.info.expires_at,
+        created.info.origin,
     )
 }
 
@@ -657,11 +690,20 @@ async fn handle_create_session(
 ///
 /// `Set-Cookie` 构造失败时**不得谎报成功**：记 WARN（不打印 token）并返回 500，
 /// 否则客户端会拿到 `authenticated:true` 却无可用会话。
+fn session_origin_str(origin: SessionOrigin) -> &'static str {
+    match origin {
+        SessionOrigin::Manual => "manual",
+        SessionOrigin::ManualClient => "client",
+        SessionOrigin::TrustedPeer => "trusted_peer",
+    }
+}
+
 fn session_created_response(
     state: &AppState,
     token: &str,
     csrf_token: &str,
     expires_at: chrono::DateTime<chrono::Utc>,
+    origin: SessionOrigin,
 ) -> Response {
     let cookie = state.sessions.cookie_header(token);
     let Ok(cookie) = HeaderValue::from_str(&cookie) else {
@@ -682,6 +724,7 @@ fn session_created_response(
             "expires_at": expires_at.to_rfc3339(),
             "expires_in": state.sessions.ttl_secs(),
             "csrf_token": csrf_token,
+            "session_origin": session_origin_str(origin),
         })),
     )
         .into_response();
@@ -708,6 +751,7 @@ async fn handle_get_session(
             "authenticated": true,
             "expires_at": info.expires_at.to_rfc3339(),
             "csrf_token": info.csrf_token,
+            "session_origin": session_origin_str(info.origin),
         }))
         .into_response();
         response
@@ -730,7 +774,7 @@ async fn handle_get_session(
         .create_with_origin(SessionOrigin::TrustedPeer);
     let expires_at =
         chrono::Utc::now() + chrono::Duration::seconds(state.sessions.ttl_secs() as i64);
-    session_created_response(&state, &token, &csrf_token, expires_at)
+    session_created_response(&state, &token, &csrf_token, expires_at, SessionOrigin::TrustedPeer)
 }
 
 /// `DELETE /api/v1/auth/session`：注销当前会话并清除 Cookie。
@@ -1260,7 +1304,7 @@ fn governance_headers(entries: Vec<(&'static str, String)>) -> HeaderMap {
 ///
 /// 直接取该行 JSON 序列化后的字符串，保证游标载荷与本页末行响应**逐字符一致**
 ///（禁止自行格式化、禁止截断到微秒/秒）。
-fn event_created_at_raw(event: &Event) -> String {
+pub(crate) fn event_created_at_raw(event: &Event) -> String {
     serde_json::to_value(event)
         .ok()
         .and_then(|value| {
@@ -1320,7 +1364,7 @@ fn base64url_decode(input: &str) -> Option<Vec<u8>> {
 }
 
 /// `C4.2`：把一行事件编码为不透明游标串（`{"created_at":"<原始串>","id":"<id>"}`）。
-fn encode_events_cursor(event: &Event) -> Option<String> {
+pub(crate) fn encode_events_cursor(event: &Event) -> Option<String> {
     let payload = json!({
         "created_at": event_created_at_raw(event),
         "id": event.id,
@@ -1333,7 +1377,7 @@ fn encode_events_cursor(event: &Event) -> Option<String> {
 ///
 /// 拒绝：长度 > 512 / 非 base64url / 非 UTF-8 / 非 JSON / 非对象 / 字段缺失 /
 /// 字段类型不符 / 多出未知字段（含旧版 `created_at_micros` 载荷）。
-fn decode_events_cursor(raw: &str) -> Option<IssueEventsCursor> {
+pub(crate) fn decode_events_cursor(raw: &str) -> Option<IssueEventsCursor> {
     if raw.chars().count() > ISSUE_EVENTS_CURSOR_MAX_CHARS {
         return None;
     }
@@ -1685,7 +1729,7 @@ async fn handle_list_projects(
 
 /// 从事件载荷派生 `error_type`（契约 R2 的一级字段，事件级属性，不落 issues 表）：
 /// 优先级 `payload.error_type` → `payload.exception.error_type`。
-fn derived_error_type(payload: &serde_json::Value) -> Option<String> {
+pub(crate) fn derived_error_type(payload: &serde_json::Value) -> Option<String> {
     payload
         .get("error_type")
         .and_then(|v| v.as_str())
@@ -1703,7 +1747,7 @@ fn derived_error_type(payload: &serde_json::Value) -> Option<String> {
 
 /// 从事件载荷派生 `trace_id`（读取时派生、不落库）：
 /// 优先级 `payload.trace_id`（新上报一级字段）→ `payload.extra.trace_id`（历史形态）。
-fn derived_trace_id(payload: &serde_json::Value) -> Option<String> {
+pub(crate) fn derived_trace_id(payload: &serde_json::Value) -> Option<String> {
     let pick = |value: Option<&serde_json::Value>| {
         value
             .and_then(|v| v.as_str())
