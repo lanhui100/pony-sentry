@@ -19,6 +19,7 @@ Status: implemented
 2. `ponygo init` 把 `.meta/gates/pre-commit` 的哨兵块 v1 升级为 v2（`adr-verify.sh` 缺失时 fail-closed，而非静默放行），并生成 `.meta/adaptation/alt-governance.md` 适配任务书。
 3. `ponygo init --repair-skeleton` 补齐两个可选库文件（`pg-pr-description`、`pg-public-content-check`），`catalog.tsv` 同步登记。
 4. `.meta/.ponygo-seed` 与 `.meta/adaptation/alt-governance.md` 入库（本仓首例）；此后 `ponygo upgrade --check` 可把漂移分类为 stale/modified，而不是一概 unknown。
+5. `.meta/gates/backlog-gate.spec.sh` 的 H 段夹具同步补齐：v2 哨兵块在缺 `adr-verify.sh` 时 fail-closed，而该夹具此前只复制 `pre-commit` 与 `backlog-gate.sh`，导致「门在场 → 提交放行」的控制组被哨兵块误拒（本地与 CI 同红）。夹具现按 `pre-commit` 是否引用该门来决定是否连带复制 `adr-verify.sh` / `archive-verify.sh` / `verify-note.sh`——判据是按内容探测，不按仓名臆断。该 spec 属实例资产（不在 `UPGRADE_UNIVERSE` 内），由本仓维护。
 
 刷新带来的门禁语义变化（均为收紧，非放宽）：A6 缺失/被清空/被换成空壳一律 fail-closed；`adr-verify.sh` 未知选项 fail-closed 且 `--diff-filter` 含 `D`（删除 ADR 必须同提交入册简化记录）；`no-residue.sh` 加 `--no-ignore`，检索面与退化 grep 路径同口径；`verify-note.sh` 支持 `--json` 与存量违例基线棘轮（`.meta/notes-baseline.json`，本仓未使用）。
 

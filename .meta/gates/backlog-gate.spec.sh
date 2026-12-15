@@ -203,6 +203,15 @@ mkdir -p "$h"
     cp "$ROOT/scripts/git-guard.mjs" scripts/git-guard.mjs
   fi
   cp "$GATE" .meta/gates/backlog-gate.sh
+  # pre-commit 的 ADR 哨兵块（v2）在缺 .meta/gates/adr-verify.sh 时 fail-closed 拒绝，
+  # 故「门在场 → 放行」的控制组必须把该门一并放进夹具，否则控制组被哨兵块误拒、spec 假红。
+  # 只按真实 pre-commit 是否引用它来复制（按内容判定，不按仓名臆断）。
+  if grep -qF '.meta/gates/adr-verify.sh' "$ROOT/$HOOK_DIR/pre-commit"; then
+    cp "$ROOT/.meta/gates/adr-verify.sh" .meta/gates/adr-verify.sh
+    cp "$ROOT/.meta/gates/archive-verify.sh" .meta/gates/archive-verify.sh
+    mkdir -p .agents/skills/write-adr
+    cp "$ROOT/.agents/skills/write-adr/verify-note.sh" .agents/skills/write-adr/verify-note.sh
+  fi
   printf 'v3\n' > backlog/MODEL
   printf '%s\n' "{\"kind\":\"batch.start\",\"model\":\"backlog-v3\",\"batch_id\":\"20260101T000000Z-tui-abcd\",\"surface\":\"tui\",\"created_at\":\"2026-01-01T00:00:00.000Z\"}" > backlog/log/20260101T000000Z-tui-abcd.jsonl
   printf '%s\n' "$(task_line B001)" >> backlog/log/20260101T000000Z-tui-abcd.jsonl
