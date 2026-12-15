@@ -1,0 +1,25 @@
+{
+  "schema": "ponygo.seed/1",
+  "version": 1,
+  "created_at": "2026-12-15T10:23:55+0800",
+  "framework": {"commit": "b1447338fcc6c1aa311c090bce0a5da3068e5483", "template_ref": "backup/backlog-legacy-20261122-2130-14-gb144733-dirty"},
+  "files": {
+    ".agents/notes/AGENTS.md": "55b084544c36aa0db8841d3734be012a9e0d58709eefc63595894ea32a44ebb1",
+    ".agents/notes/README.md": "cf0e66e43d8ed92afb6f15c906bab7235bbd6e8e87d6f7fcc0d4a488d8ccbce5",
+    ".agents/notes/archived/AGENTS.md": "ecf18fa6ba794d7eff763b33882019fc9722de63f702694aabd96358dda2a089",
+    ".agents/skills/README.md": "651170145fbd380a3d04765a2fd81869e3f64d9a5469c3bef60eab0851bbbbb2",
+    ".agents/skills/change-review/SKILL.md": "e0233a7cb50010851fb4924e659de08d322e7de21d95d7caa38ab79eb5d16374",
+    ".agents/skills/governance-review/SKILL.md": "61190add4723262dd3dc751abfd62721289da54141c5ac5e0f463d25a755d279",
+    ".agents/skills/write-adr/SKILL.md": "f2f3ba6832cf71e6d056043e2ef7f2df497dea0e216c86f4cab1e7aced6533a7",
+    ".agents/skills/write-adr/verify-note.sh": "660f3c68706c6ca40736fbdf9f6a9219bddd8b528e8a16abfb08a28d1861c9ff",
+    ".meta/docs-tier/README.md": "7bcc891abfae3460c8ae7de3b50cef7d30d4fecb98e7a0abfea62ce929a2e99d",
+    ".meta/gates/README.md": "6bae7fbaa1040353ec0d963ec012e525e8d6fb9fea08b1a97a6c2429d4068f59",
+    ".meta/gates/adr-verify.sh": "87cc06c46bdfc4219c73d28a9adb8ac98895a4e4ceab0145aba64e28655614e9",
+    ".meta/gates/adr-verify.spec.sh": "78639ce60b4a2e45cbfb761c0d1fe2d73dd7931f96deaa081002f2e31609bb99",
+    ".meta/gates/archive-verify.sh": "e0733271918f4b5f5d4e36b9d4aa6b209e1251867100e47eb5860f23b395f546",
+    ".meta/gates/archive-verify.spec.sh": "962654f962d45166ac862214413da2dd53027bc63248f8a90608bb61eb13134f",
+    ".meta/gates/ci-verify.sh": "9e89d0b2d2045b9f358ab8b24b7ac6c1e4edc71fbed6605087d01a8bd6e86d48",
+    ".meta/gates/no-residue.sh": "94fe9617c2cc0fe554095ae080e250fb2b52f4f1947b0f0fbb096e83d4ea3f81",
+    ".meta/gates/no-residue.spec.sh": "1e28add1ffc2937070af162861fab331c4c55ed30687ddd1df9ef3945e3cf81c"
+  }
+}

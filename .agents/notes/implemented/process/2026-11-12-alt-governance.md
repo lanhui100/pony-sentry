@@ -12,3 +12,14 @@ Status: implemented
 
 ## 物理收据
 - 本 ADR 已通过 `ponygo audit` 机制校验。
+
+## 替代治理形态的两项处置
+
+`.meta/adaptation/alt-governance.md`（`ponygo init` 生成的任务书）检出的两处替代形态，处置如下：
+
+1. **`docs/decisions`（决策载体）** —— 只读历史存档：目录内既有决策原样保留、不再新增也不改写；
+   新决策一律落 `.agents/notes/{lifecycle}/{class}/`。两处分工即"notes 是唯一真源，
+   docs/decisions 是冻结史料"。
+2. **`.github/workflows`（远端流水线）** —— 薄壳接线：`.github/workflows/ponygo-governance.yml` 只做
+   checkout + `bash .meta/gates/ci-verify.sh` 一步，判定逻辑全部在 `.meta/gates/` 内（A4），
+   forge 可替换而判据不变；不新增承载判定逻辑的 workflow。

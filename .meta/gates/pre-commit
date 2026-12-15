@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# >>> ponygo-gate: adr-verify v1 >>>
+# >>> ponygo-gate: adr-verify v2 >>>
 if [ -f "$(git rev-parse --show-toplevel)/.meta/gates/adr-verify.sh" ]; then
   bash "$(git rev-parse --show-toplevel)/.meta/gates/adr-verify.sh" || exit 1
+else
+  printf '[pre-commit] 拒绝：缺失 .meta/gates/adr-verify.sh（A1 不可判定 = fail-closed）→ 跑 ponygo init 补回\n' >&2
+  exit 1
 fi
-# <<< ponygo-gate: adr-verify v1 <<<
+# <<< ponygo-gate: adr-verify v2 <<<
 # backlog 账本门（在 adr-verify 哨兵块**之外**接线：哨兵块由 ponygo 生成，重写只覆盖块内内容）
 # fail-closed：门脚本缺失或未通过一律拒绝提交，不静默放行。
 BL_GATE="$(git rev-parse --show-toplevel)/.meta/gates/backlog-gate.sh"

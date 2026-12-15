@@ -14,8 +14,9 @@
 #   1) R6 TOCTOU：verify-note 读**工作区**，而 pre-commit 的输入是**暂存区文件名**。
 #      两者不一致时（staged 后又在工作区改过），校验的就不是将要提交的那份字节。
 #      故先做「暂存区 blob vs 工作区」比对，不一致 → 直接拒绝，要求先 git add。
-#   2) R7 覆盖面：用 `--diff-filter=ACMR`（含 R 重命名，`git mv` 不能绕过），
-#      并豁免 README.md / AGENTS.md（治理契约载体，非决策记录）。
+#   2) R7 覆盖面：用 `--diff-filter=ACMRD`（含 R 重命名，`git mv` 不能绕过；含 D 删除，
+#      见 U3：删除必须同提交入册简化记录，否则 `die` 拒绝），并豁免 README.md / AGENTS.md
+#      （治理契约载体，非决策记录）。
 #   3) F9 非普通文件：symlink（120000）/ gitlink（160000）ADR 一律拒绝——否则"被校验的字节"
 #      可以指向工作区外内容，判定面被换掉。此检查必须排在 EOL 归一兜底之前（见 §4a 注释）。
 # 为什么不在本门里重写 1.1–1.10：一份判据两份实现必然漂移（P9），
@@ -55,12 +56,34 @@ archive_finish() {
   return 0
 }
 
-# 归档封印探测（A6 存在时无条件跑；缺失则优雅回退，不改变 ADR 判定）
+# 归档封印探测（A6 缺失/被清空/被换成不判封印的空壳 → 一律 fail-closed：
+# 删掉或掏空一个文件不能把封印从提交窗口里摘掉）
 archive_probe() {
-  [ -f "$ARCHIVE_GATE" ] || return 0
+  if [ ! -f "$ARCHIVE_GATE" ]; then
+    ARCHIVE_OUT="[adr-verify] 拒绝：归档封印门 A6 缺失（$ARCHIVE_GATE）——A6 不可判定 = fail-closed；跑 'ponygo init' 补回"
+    ARCHIVE_RC=2
+    ARCHIVE_DONE=1
+    return 0
+  fi
   ARCHIVE_OUT=$(bash "$ARCHIVE_GATE" check 2>&1)
   ARCHIVE_RC=$?
   ARCHIVE_DONE=1
+  # 可判定性证据：A6 的 check 输出必须带「归档封印」判定标记（正常恒有——
+  # `== 归档封印校验（…）==` / `== 归档封印：通过 ==`）。标记缺失 = 门被清空、或换成了
+  # 不判封印的空壳：此时 rc 可能仍是 0，但封印**从未被判定过**——这与"删掉 A6"等价，
+  # 同样 fail-closed（否则 `: > .meta/gates/archive-verify.sh` 一句就把判定摘掉了）。
+  case "$ARCHIVE_OUT" in
+    *归档封印*) ;;
+    *)
+      if [ -n "$ARCHIVE_OUT" ]; then
+        ARCHIVE_OUT="$ARCHIVE_OUT
+[adr-verify] 拒绝：归档封印门 A6 的输出不含「归档封印」判定标记（$ARCHIVE_GATE）——不可判定 = fail-closed；跑 'ponygo init' 补回 A6 后重试"
+      else
+        ARCHIVE_OUT="[adr-verify] 拒绝：归档封印门 A6 未输出任何封印判定（$ARCHIVE_GATE 输出不含「归档封印」判定标记）——不可判定 = fail-closed；跑 'ponygo init' 补回 A6 后重试"
+      fi
+      ARCHIVE_RC=2
+      ;;
+  esac
   return 0
 }
 
@@ -102,6 +125,11 @@ PATHS=()
 if [ "$#" -gt 0 ]; then
   # 带参模式：只接受 .agents/notes/ 下的相对路径；其余跳过（避免误伤调用者的宽参）
   for p in "$@"; do
+    # 未知选项一律拒绝（fail-closed）：早先把 `--x` 当"非 ADR 宽参"跳过并以 0 退出，
+    # 等于给 pre-commit 负样本开了 fail-open 后门（实测：pre-commit.spec.sh 在 HEAD 即红）。
+    case "$p" in
+      -*) die "未知参数：$p（本门只接受 .agents/notes/ 下的相对路径；未知选项一律拒绝）" ;;
+    esac
     p=${p#./}
     case "$p" in
       .agents/notes/*) ;;
@@ -118,12 +146,73 @@ if [ "$#" -gt 0 ]; then
     PATHS+=("$p")
   done
 else
-  # 无参模式：暂存区改动的 ADR（ACMR = 新增/复制/修改/重命名；R7）
+  # U3（W2a）：删除决策记录必须**同提交入册**简化记录。
+  # 为什么：删除是不可逆的治理动作；只留一个空 diff 等于把「为什么删/什么条件下装回来」
+  # 丢给后人考古（常载命约 3 + 判据 1.11）。A1 只判**入册事实**，1.11 的形状仍由真源
+  # verify-note.sh 判（P9：一份判据一份实现，本门不复刻）。
+  #
+  # 两类**不算删除**（否则就是 FALSE_REJECT）：
+  #   a) 生命周期迁移：proposed→implemented 用 `git rm` + `git add`（或改写后相似度 <50%）时，
+  #      暂存区是 D+A 两个路径，但**同一个 basename** 的新文件已经进 PATHS、照常由真源校验——
+  #      "搬了一次家"不是删除（真仓 8edd7cf 就是这种形态）。
+  #   b) `*.zh.md` 译文：与 1.7/1.10/1.11 的 zh 口径一致（译文随母语版同批补齐，不独立判）。
+  # 归档件（.agents/notes/archived/**）的删除/移出由 A6 封印门（含 manifest 孤儿检测）承担，
+  # 本判据只管**非 archived** 的删除，不重复判定。
+  # rename 检测兜一层 `--find-renames=50%`：实例侧 diff.renames=false / renameLimit 很小时，
+  # 改写幅度大的迁移会被表示成 D+A 而不是 R，上面的 basename 规则就是第二道网。
+  DEL_ALL=" "
+  ADD_BASE=" "
   while IFS= read -r p; do
     [ -n "$p" ] || continue
     is_adr "$p" || continue
+    ADD_BASE="$ADD_BASE${p##*/} "
+  done < <(git diff --cached --name-only --find-renames=50% --diff-filter=A -- '.agents/notes/*.md' 2>/dev/null)
+  FIRST_DEL=""
+  DEL_NEEDED=0
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    is_adr "$p" || continue
+    DEL_ALL="$DEL_ALL$p "
+    case "$p" in
+      .agents/notes/archived/*) continue ;;   # 归档件由 A6 封印门管（含 manifest 孤儿检测）
+      *.zh.md) continue ;;                    # 译文不独立判（与 1.7/1.10/1.11 同口径）
+    esac
+    case "$ADD_BASE" in
+      *" ${p##*/} "*) continue ;;             # 同 basename 的新增 = 生命周期迁移，不是删除
+    esac
+    DEL_NEEDED=$((DEL_NEEDED + 1))
+    [ -n "$FIRST_DEL" ] || FIRST_DEL="$p"
+  done < <(git diff --cached --name-only --find-renames=50% --diff-filter=D -- '.agents/notes/*.md' 2>/dev/null)
+  if [ "$DEL_NEEDED" -gt 0 ]; then
+    # 入册载体必须是**真决策记录**：`is_adr` 已排除 README.md/AGENTS.md，另按 zh 口径排除译文
+    # （否则往 simplification/ 丢一个 README.md 就能"入册"——那是把门槛换成了目录存在性）。
+    SIMPL_NOTE=""
+    while IFS= read -r sp; do
+      [ -n "$sp" ] || continue
+      is_adr "$sp" || continue
+      case "$sp" in *.zh.md) continue ;; esac
+      SIMPL_NOTE="$sp"
+      break
+    done < <(git diff --cached --name-only --find-renames=50% --diff-filter=AM -- '.agents/notes/implemented/simplification/*.md' 2>/dev/null)
+    if [ -z "$SIMPL_NOTE" ]; then
+      die "拒绝：删除决策记录（$FIRST_DEL）必须同提交入册 implemented/simplification/（须含围栏外 ## Reintroduction conditions；若写了 ## Removed surface 还须给一行 rg/grep 检索收据）——移除本身是一次决策"
+    fi
+    # 语义关联（"这条简化记录讲的是不是这次移除"）不做硬判（P6）：只打一行可复核提示，
+    # 让 review 有落点。未提及被删路径时把提示写得更具体（这是最常被漏的那类）。
+    if grep -Fq "${FIRST_DEL##*/}" "$SIMPL_NOTE" 2>/dev/null; then
+      printf '[%s] WARN 删除决策记录（%s）已入册 %s——语义关联靠 review，建议复核：该记录是否写清了移除范围与复活条件\n' "$PROG" "$FIRST_DEL" "$SIMPL_NOTE" >&2
+    else
+      printf '[%s] WARN 删除决策记录（%s）已入册 %s，但该记录**未提及**被删路径 %s——建议复核：它是否真是这次移除的简化记录\n' "$PROG" "$FIRST_DEL" "$SIMPL_NOTE" "${FIRST_DEL##*/}" >&2
+    fi
+  fi
+  # 无参模式：暂存区改动的 ADR（ACMRD = 新增/复制/修改/重命名/删除；R7 + U3）
+  # 删除项不进 PATHS：内容已不在暂存区，没有可校验的字节（删除入册已在上面判过）。
+  while IFS= read -r p; do
+    [ -n "$p" ] || continue
+    is_adr "$p" || continue
+    case "$DEL_ALL" in *" $p "*) continue ;; esac
     PATHS+=("$p")
-  done < <(git diff --cached --name-only --diff-filter=ACMR -- '.agents/notes/*.md' 2>/dev/null)
+  done < <(git diff --cached --name-only --find-renames=50% --diff-filter=ACMRD -- '.agents/notes/*.md' 2>/dev/null)
 fi
 
 [ "${#PATHS[@]}" -gt 0 ] || skip "无暂存 ADR 变更"
@@ -185,6 +274,7 @@ bash "$VERIFY" ${PATHS[@]+"${PATHS[@]}"} || exit 1
 printf '[%s] 通过：%d 条 ADR 经 %s 校验（暂存区与工作区一致）\n' "$PROG" "${#PATHS[@]}" "$VERIFY"
 
 # 5) 归档 SHA-256 封印（A6 check）：**判定**已在步骤 1b 完成，这里只打印其输出并收口——
-#    归档件被改一字节、或归档件未封印，都拒绝提交。A6 缺失时优雅回退（步骤 1b 直接返回）。
+#    归档件被改一字节、或归档件未封印、或**A6 门本身缺失**（fail-closed：删掉门不能把封印
+#    从提交窗口里摘掉），都拒绝提交。
 archive_finish
 exit 0
