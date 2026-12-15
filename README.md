@@ -32,6 +32,8 @@ DATABASE_URL="sqlite:/tmp/ponysentry.db?mode=rwc" PORT=3000 \
 | `CONSOLE_TAILNET_TRUST` | 未设置（关闭） | tailnet 可信对端免 token 的**唯一开关**：只有 `1`/`true`/`on`（大小写不敏感）开启；未设置或其它任何值一律关闭 |
 | `CONSOLE_TAILNET_CIDRS` | `100.64.0.0/10,fd7a:115c:a1e0::/48` | 可信对端网段（逗号分隔 CIDR，IPv4/IPv6）；未设置用默认（Tailscale CGNAT + ULA）；含任一非法段 → 不崩溃、信任关闭 + 回退默认 + 启动 WARN |
 | `CONSOLE_TRUSTED_HOSTS` | 空（无白名单） | Host 白名单（逗号分隔 `host` / `host:port`，比较忽略大小写与端口）；**空 = 信任恒不生效**（fail-closed）+ 开启状态下启动 WARN |
+| `CONSOLE_BASE_URL` | 未设置（返回相对路径） | Device Flow 授权响应的 `verification_uri(_complete)` 基址；须为 `http(s)://` 且无 query/fragment/userinfo，非法值不崩溃、回退相对路径 + 启动 WARN |
+| `TRUSTED_PROXY_CIDRS` | 未设置（只认 TCP 对端） | 允许从 `X-Forwarded-For` **最右跳**还原客户端 IP 的对端网段（逗号分隔 CIDR，对齐 Traefik `ipStrategy.depth: 1`）；未设置时经反代进入的请求会记成节点/Pod IP |
 | `WEBHOOK_URL` | 空（关闭通知） | issue 新建/回归时的旁路通知（5s 超时，失败不重试） |
 | `PONY_ISSUE_ARCHIVE_ENABLED` | `1`（开启） | issue 自动归档作业开关：`0`/`false`/`off` 关闭（手动归档接口仍可用） |
 | `PONY_ISSUE_ARCHIVE_TTL_DAYS` | `30` | `ignored`/`resolved` 的 `last_seen_at` 早于 `now()-TTL` 即自动归档；`unresolved`/`in_progress`/`regression` 永不自动归档 |
@@ -191,7 +193,7 @@ Web 产物**不再内嵌 ADMIN_TOKEN**，也不使用 localStorage 保存静态�
 ## Agent 编排、Device Flow 授权与 Issue 直接修复
 
 - **Device Flow 授权**：未配置令牌或权限不足（`401` / `403 insufficient_scope`）时，Skill（`req_client.py`）会输出结构化 `auth_required` 引导；Agent 可执行 `auth login --project <slug> --scopes ... --wait` 生成用户确认链接（`/#/authorize?code=XXXX-XXXX`）。管理员在控制台使用手动 `ADMIN_TOKEN` 会话批准后，令牌将原子写入 `~/.config/ponysentry/<project>.env`（`0600`）。
-  - 环境变量：`CONSOLE_BASE_URL`（可选，校验为 `http(s)://` 且无 query/fragment/userinfo，用于拼接 `verification_uri_complete`）与 `TRUSTED_PROXY_CIDRS`（可选，仅受信任反代链路提取最右侧非可信 `X-Forwarded-For`）。
+  - 相关环境变量 `CONSOLE_BASE_URL` 与 `TRUSTED_PROXY_CIDRS` 的取值与语义见上文 config 表。
 - **统一工作队列**：`GET /api/v1/agent/projects/:slug/work-queue` 聚合可处理的运行时 `issues` 与 `requirements`，按优先级与时间排序。
 - **Issue 直接 Bug Fix**：持有 `issues:write` scope 的 Agent 可直接读取 Issue 与事件（`GET issues/:id`、`GET issues/:id/events`），通过原子租约（`claim` / `heartbeat` / `release`）认领并回写 `resolution_note` / `resolution_pr_url` 后关闭为 `resolved`，无需先转化为需求。
 - **人审闸门**：来自 `untrusted_external` 或命中 `risk_flags` 的需求默认处于 `open`/`needs_clarification`/`awaiting_approval`，Agent 无法直接流转至 `planned`/`in_progress`/`resolved`，须由管理员在控制台审阅并批准进入排期。
