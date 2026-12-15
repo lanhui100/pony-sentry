@@ -511,10 +511,7 @@ pub fn create_app_with_config(
             get(move || async move {
                 let mut resp = axum::response::Html(html_content).into_response();
                 let headers = resp.headers_mut();
-                headers.insert(
-                    header::X_FRAME_OPTIONS,
-                    HeaderValue::from_static("DENY"),
-                );
+                headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
                 headers.insert(
                     header::HeaderName::from_static("content-security-policy"),
                     HeaderValue::from_static("frame-ancestors 'none'"),
@@ -774,7 +771,13 @@ async fn handle_get_session(
         .create_with_origin(SessionOrigin::TrustedPeer);
     let expires_at =
         chrono::Utc::now() + chrono::Duration::seconds(state.sessions.ttl_secs() as i64);
-    session_created_response(&state, &token, &csrf_token, expires_at, SessionOrigin::TrustedPeer)
+    session_created_response(
+        &state,
+        &token,
+        &csrf_token,
+        expires_at,
+        SessionOrigin::TrustedPeer,
+    )
 }
 
 /// `DELETE /api/v1/auth/session`：注销当前会话并清除 Cookie。

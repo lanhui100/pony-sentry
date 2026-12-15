@@ -3,15 +3,14 @@ use crate::{
     pg_repository::{to_micros, PgIssueRepository},
     repository::{AgentWorkRepository, RepositoryError, RequirementRepository},
     requirements::{
-        generate_project_token, parse_scopes, sanitize_text, serialize_scopes, validate_http_url, validate_project_slug,
-        validate_repo_url, ActorType,
-        AiDecision, CreateProjectTokenInput, CreateRequirementEventInput, CreateRequirementInput,
-        CreateWorkspaceInput, CreatedProjectToken, ProjectTokenRecord, ProjectWorkspace,
-        PromoteIssueInput, Requirement, RequirementDetail, RequirementEvent, RequirementEventType,
-        RequirementFilter, RequirementKind, RequirementPriority, RequirementSource,
-        RequirementStatus, TokenAuthRecord, TrustLevel, UpdateRequirementInput, MAX_ACTOR_ID_LEN,
-        MAX_BACKLOG_REF_LEN, MAX_DISPLAY_NAME_LEN, MAX_TEXT_LEN, MAX_TOKEN_NAME_LEN,
-        MAX_WORKSPACE_DESC_LEN,
+        generate_project_token, parse_scopes, sanitize_text, serialize_scopes, validate_http_url,
+        validate_project_slug, validate_repo_url, ActorType, AiDecision, CreateProjectTokenInput,
+        CreateRequirementEventInput, CreateRequirementInput, CreateWorkspaceInput,
+        CreatedProjectToken, ProjectTokenRecord, ProjectWorkspace, PromoteIssueInput, Requirement,
+        RequirementDetail, RequirementEvent, RequirementEventType, RequirementFilter,
+        RequirementKind, RequirementPriority, RequirementSource, RequirementStatus,
+        TokenAuthRecord, TrustLevel, UpdateRequirementInput, MAX_ACTOR_ID_LEN, MAX_BACKLOG_REF_LEN,
+        MAX_DISPLAY_NAME_LEN, MAX_TEXT_LEN, MAX_TOKEN_NAME_LEN, MAX_WORKSPACE_DESC_LEN,
     },
 };
 use async_trait::async_trait;
@@ -548,7 +547,11 @@ impl RequirementRepository for PgIssueRepository {
         let next_acceptance_criteria = match &input.acceptance_criteria {
             Some(Some(s)) => {
                 let cleaned = sanitize_text(s.trim(), MAX_TEXT_LEN);
-                if cleaned.is_empty() { None } else { Some(cleaned) }
+                if cleaned.is_empty() {
+                    None
+                } else {
+                    Some(cleaned)
+                }
             }
             Some(None) => None,
             None => current.acceptance_criteria.clone(),
@@ -559,7 +562,10 @@ impl RequirementRepository for PgIssueRepository {
                 if trimmed.is_empty() {
                     None
                 } else {
-                    Some(validate_http_url(trimmed, "pr_url").map_err(RepositoryError::Validation)?)
+                    Some(
+                        validate_http_url(trimmed, "pr_url")
+                            .map_err(RepositoryError::Validation)?,
+                    )
                 }
             }
             Some(None) => None,
@@ -568,7 +574,11 @@ impl RequirementRepository for PgIssueRepository {
         let next_verification_summary = match &input.verification_summary {
             Some(Some(s)) => {
                 let cleaned = sanitize_text(s.trim(), MAX_TEXT_LEN);
-                if cleaned.is_empty() { None } else { Some(cleaned) }
+                if cleaned.is_empty() {
+                    None
+                } else {
+                    Some(cleaned)
+                }
             }
             Some(None) => None,
             None => current.verification_summary.clone(),

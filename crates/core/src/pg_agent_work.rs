@@ -56,8 +56,7 @@ impl AgentWorkRepository for PgIssueRepository {
         &self,
         input: CreateDeviceAuthInput,
     ) -> Result<CreatedDeviceAuth, RepositoryError> {
-        let (slug, agent_name, ttl_days) =
-            input.validate().map_err(RepositoryError::Validation)?;
+        let (slug, agent_name, ttl_days) = input.validate().map_err(RepositoryError::Validation)?;
         let requested_scopes_str = serialize_scopes(&input.requested_scopes);
         let now = to_micros(input.now);
         let expires_at = to_micros(input.now + Duration::seconds(DEVICE_AUTH_TTL_SECS));
@@ -430,9 +429,9 @@ impl AgentWorkRepository for PgIssueRepository {
                 .fetch_one(&mut *tx)
                 .await?;
                 tx.commit().await?;
-                Ok(ConsumeDeviceAuthOutcome::Consumed(Box::new(device_auth_from_row(
-                    &updated,
-                ))))
+                Ok(ConsumeDeviceAuthOutcome::Consumed(Box::new(
+                    device_auth_from_row(&updated),
+                )))
             }
         }
     }
@@ -689,7 +688,11 @@ impl AgentWorkRepository for PgIssueRepository {
         let next_assigned = match &input.assigned_to {
             Some(Some(s)) => {
                 let cleaned = sanitize_text(s.trim(), 128);
-                if cleaned.is_empty() { None } else { Some(cleaned) }
+                if cleaned.is_empty() {
+                    None
+                } else {
+                    Some(cleaned)
+                }
             }
             Some(None) => None,
             None => issue.assigned_to,
@@ -697,7 +700,11 @@ impl AgentWorkRepository for PgIssueRepository {
         let next_note = match &input.resolution_note {
             Some(Some(s)) => {
                 let cleaned = sanitize_text(s.trim(), MAX_TEXT_LEN);
-                if cleaned.is_empty() { None } else { Some(cleaned) }
+                if cleaned.is_empty() {
+                    None
+                } else {
+                    Some(cleaned)
+                }
             }
             Some(None) => None,
             None => issue.resolution_note,

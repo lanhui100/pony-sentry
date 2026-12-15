@@ -25,8 +25,8 @@ use pony_sentry_core::{
         RequirementKind, RequirementPriority, RequirementSource, RequirementStatus,
         TokenAuthRecord, TokenScope, TrustLevel, UpdateRequirementInput,
     },
-    AgentPatchIssueInput, LeaseClaimInput, LeaseHeartbeatInput, LeaseReleaseInput,
-    WorkQueueQuery, WorkQueueResponse,
+    AgentPatchIssueInput, LeaseClaimInput, LeaseHeartbeatInput, LeaseReleaseInput, WorkQueueQuery,
+    WorkQueueResponse,
 };
 use pony_sentry_ingest::SanitizationPipeline;
 use serde::{Deserialize, Serialize};
@@ -1248,7 +1248,12 @@ async fn handle_agent_get_issue_events(
         Some(v) => v.clamp(1, 50),
         None => 10,
     };
-    let order = match query.order.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+    let order = match query
+        .order
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         None | Some("desc") => IssueEventsOrder::Desc,
         Some("asc") => IssueEventsOrder::Asc,
         Some(_) => return (StatusCode::BAD_REQUEST, "Bad request").into_response(),

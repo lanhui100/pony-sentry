@@ -82,7 +82,9 @@ pub struct UpsertIssueResult {
 }
 
 #[async_trait]
-pub trait IssueRepository: IssueGovernanceRepository + RequirementRepository + AgentWorkRepository + Send + Sync {
+pub trait IssueRepository:
+    IssueGovernanceRepository + RequirementRepository + AgentWorkRepository + Send + Sync
+{
     async fn record_event_and_upsert_issue(
         &self,
         record: NewEventRecord<'_>,

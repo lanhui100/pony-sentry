@@ -5,5 +5,6 @@ pub mod session;
 pub mod trust;
 
 pub use routes::{
-    create_app_with_config, create_app_with_state, create_app_with_trust, AppState, IngestPayload, IngestResponse,
+    create_app_with_config, create_app_with_state, create_app_with_trust, AppState, IngestPayload,
+    IngestResponse,
 };

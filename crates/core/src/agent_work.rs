@@ -147,11 +147,7 @@ pub fn normalize_user_code(raw: &str) -> Result<String, String> {
         .chars()
         .filter(|&c| c != '-' && !c.is_whitespace())
         .collect();
-    if cleaned.len() != 8
-        || !cleaned
-            .bytes()
-            .all(|b| USER_CODE_CHARS.contains(&b))
-    {
+    if cleaned.len() != 8 || !cleaned.bytes().all(|b| USER_CODE_CHARS.contains(&b)) {
         return Err("user_code must be in XXXX-XXXX format".to_string());
     }
     Ok(format!("{}-{}", &cleaned[0..4], &cleaned[4..8]))
@@ -414,9 +410,7 @@ fn work_queue_rank(item: &WorkQueueItem) -> (u8, i64, i64, String) {
         WorkQueueItemKind::Issue => {
             if is_prod && item.status == "regression" {
                 (0u8, item.count.unwrap_or(0))
-            } else if is_prod
-                && matches!(item.level.as_deref(), Some("fatal") | Some("error"))
-            {
+            } else if is_prod && matches!(item.level.as_deref(), Some("fatal") | Some("error")) {
                 (1u8, item.count.unwrap_or(0))
             } else {
                 (2u8, item.count.unwrap_or(0))
@@ -477,10 +471,7 @@ pub fn build_work_queue_items(
     }
 
     for req in requirements {
-        let lease_expired = req
-            .lease_expires_at
-            .map(|exp| exp <= now)
-            .unwrap_or(false);
+        let lease_expired = req.lease_expires_at.map(|exp| exp <= now).unwrap_or(false);
         let approval_required =
             is_requirement_approval_gated(req.trust_level, &req.risk_flags, req.status);
         items.push(WorkQueueItem {
@@ -526,12 +517,15 @@ mod tests {
         let code = generate_user_code();
         assert_eq!(code.len(), 9);
         assert_eq!(&code[4..5], "-");
-        assert!(!code.contains('0') && !code.contains('O') && !code.contains('1') && !code.contains('I') && !code.contains('L'));
-        assert_eq!(normalize_user_code(&code.to_lowercase()).unwrap(), code);
-        assert_eq!(
-            normalize_user_code(&code.replace('-', "")).unwrap(),
-            code
+        assert!(
+            !code.contains('0')
+                && !code.contains('O')
+                && !code.contains('1')
+                && !code.contains('I')
+                && !code.contains('L')
         );
+        assert_eq!(normalize_user_code(&code.to_lowercase()).unwrap(), code);
+        assert_eq!(normalize_user_code(&code.replace('-', "")).unwrap(), code);
         assert!(normalize_user_code("0000-1111").is_err());
         assert!(normalize_user_code("ABCD-EFG").is_err());
     }

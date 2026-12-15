@@ -70,12 +70,10 @@ impl AgentWorkRepository for SqliteIssueRepository {
         &self,
         input: CreateDeviceAuthInput,
     ) -> Result<CreatedDeviceAuth, RepositoryError> {
-        let (slug, agent_name, ttl_days) =
-            input.validate().map_err(RepositoryError::Validation)?;
+        let (slug, agent_name, ttl_days) = input.validate().map_err(RepositoryError::Validation)?;
         let requested_scopes_str = serialize_scopes(&input.requested_scopes);
         let now_str = format_sqlite_utc(input.now);
-        let expires_at_str =
-            format_sqlite_utc(input.now + Duration::seconds(DEVICE_AUTH_TTL_SECS));
+        let expires_at_str = format_sqlite_utc(input.now + Duration::seconds(DEVICE_AUTH_TTL_SECS));
 
         let mut attempt = 0usize;
         loop {
@@ -128,12 +126,11 @@ impl AgentWorkRepository for SqliteIssueRepository {
                 let (device_code, device_code_hash) = generate_device_code();
                 let mut user_code = generate_user_code();
                 for _ in 0..5 {
-                    let exists = sqlx::query(
-                        "SELECT 1 FROM agent_device_auth_requests WHERE user_code = ?",
-                    )
-                    .bind(&user_code)
-                    .fetch_optional(&mut *tx)
-                    .await?;
+                    let exists =
+                        sqlx::query("SELECT 1 FROM agent_device_auth_requests WHERE user_code = ?")
+                            .bind(&user_code)
+                            .fetch_optional(&mut *tx)
+                            .await?;
                     if exists.is_none() {
                         break;
                     }
@@ -711,14 +708,12 @@ impl AgentWorkRepository for SqliteIssueRepository {
                     ));
                 }
 
-                sqlx::query(
-                    "UPDATE issues SET lease_expires_at = ? WHERE id = ? AND project = ?",
-                )
-                .bind(&exp_str)
-                .bind(issue_id)
-                .bind(project_slug)
-                .execute(&mut *tx)
-                .await?;
+                sqlx::query("UPDATE issues SET lease_expires_at = ? WHERE id = ? AND project = ?")
+                    .bind(&exp_str)
+                    .bind(issue_id)
+                    .bind(project_slug)
+                    .execute(&mut *tx)
+                    .await?;
 
                 let updated = sqlx::query(&format!(
                     "SELECT {ISSUE_COLUMNS} FROM issues WHERE id = ? AND project = ?"
@@ -860,7 +855,11 @@ impl AgentWorkRepository for SqliteIssueRepository {
                 let next_assigned = match &input.assigned_to {
                     Some(Some(s)) => {
                         let cleaned = sanitize_text(s.trim(), 128);
-                        if cleaned.is_empty() { None } else { Some(cleaned) }
+                        if cleaned.is_empty() {
+                            None
+                        } else {
+                            Some(cleaned)
+                        }
                     }
                     Some(None) => None,
                     None => issue.assigned_to,
@@ -868,7 +867,11 @@ impl AgentWorkRepository for SqliteIssueRepository {
                 let next_note = match &input.resolution_note {
                     Some(Some(s)) => {
                         let cleaned = sanitize_text(s.trim(), MAX_TEXT_LEN);
-                        if cleaned.is_empty() { None } else { Some(cleaned) }
+                        if cleaned.is_empty() {
+                            None
+                        } else {
+                            Some(cleaned)
+                        }
                     }
                     Some(None) => None,
                     None => issue.resolution_note,

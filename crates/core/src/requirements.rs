@@ -672,7 +672,11 @@ pub fn validate_http_url(raw: &str, field: &str) -> Result<String, String> {
     }
     let host = if authority.starts_with('[') {
         // IPv6 literal
-        authority.split(']').next().unwrap_or("").trim_start_matches('[')
+        authority
+            .split(']')
+            .next()
+            .unwrap_or("")
+            .trim_start_matches('[')
     } else {
         authority.split(':').next().unwrap_or("")
     };

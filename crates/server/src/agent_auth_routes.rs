@@ -9,9 +9,9 @@ use axum::{
 };
 use chrono::{DateTime, Duration, Utc};
 use pony_sentry_core::{
-    is_valid_device_code_format, ApproveDeviceAuthInput, ConsumeDeviceAuthOutcome,
-    CreateDeviceAuthInput, DeviceAuthRequest, RepositoryError, TokenScope,
-    requirements::hash_token, DEVICE_AUTH_POLL_INTERVAL_SECS, DEVICE_AUTH_TTL_SECS,
+    is_valid_device_code_format, requirements::hash_token, ApproveDeviceAuthInput,
+    ConsumeDeviceAuthOutcome, CreateDeviceAuthInput, DeviceAuthRequest, RepositoryError,
+    TokenScope, DEVICE_AUTH_POLL_INTERVAL_SECS, DEVICE_AUTH_TTL_SECS,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -273,8 +273,7 @@ pub fn admin_device_auth_routes() -> Router<AppState> {
         )
         .route(
             "/api/v1/auth/device-requests/:user_code/deny",
-            post(handle_deny_device_request)
-                .layer(DefaultBodyLimit::max(DEVICE_AUTH_BODY_LIMIT)),
+            post(handle_deny_device_request).layer(DefaultBodyLimit::max(DEVICE_AUTH_BODY_LIMIT)),
         )
 }
 
@@ -343,7 +342,10 @@ async fn handle_poll_device_token(
     };
     let code = req.device_code.trim();
     if !is_valid_device_code_format(code) {
-        return no_store_json(StatusCode::BAD_REQUEST, json!({ "status": "expired_token" }));
+        return no_store_json(
+            StatusCode::BAD_REQUEST,
+            json!({ "status": "expired_token" }),
+        );
     }
     let hash = hash_token(code);
     let now = Utc::now();
@@ -359,9 +361,10 @@ async fn handle_poll_device_token(
         Ok(ConsumeDeviceAuthOutcome::Denied) => {
             no_store_json(StatusCode::FORBIDDEN, json!({ "status": "access_denied" }))
         }
-        Ok(ConsumeDeviceAuthOutcome::Expired) => {
-            no_store_json(StatusCode::BAD_REQUEST, json!({ "status": "expired_token" }))
-        }
+        Ok(ConsumeDeviceAuthOutcome::Expired) => no_store_json(
+            StatusCode::BAD_REQUEST,
+            json!({ "status": "expired_token" }),
+        ),
         Ok(ConsumeDeviceAuthOutcome::AlreadyConsumed) => no_store_json(
             StatusCode::BAD_REQUEST,
             json!({ "status": "already_consumed" }),
@@ -459,9 +462,11 @@ async fn handle_approve_device_request(
         .await
     {
         Ok(res) => {
-            config
-                .vault
-                .insert(res.request.device_code_hash.clone(), res.plaintext_token, now);
+            config.vault.insert(
+                res.request.device_code_hash.clone(),
+                res.plaintext_token,
+                now,
+            );
             no_store_json(
                 StatusCode::OK,
                 json!({

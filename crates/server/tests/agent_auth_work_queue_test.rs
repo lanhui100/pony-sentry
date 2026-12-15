@@ -107,7 +107,10 @@ async fn device_flow_end_to_end_vault_security_and_strict_admin() {
     )));
     let resp = app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::CREATED);
-    assert_eq!(resp.headers().get(header::CACHE_CONTROL).unwrap(), "no-store");
+    assert_eq!(
+        resp.headers().get(header::CACHE_CONTROL).unwrap(),
+        "no-store"
+    );
     let dev_json = body_json(resp).await;
     let device_code = dev_json["device_code"].as_str().unwrap().to_string();
     let user_code = dev_json["user_code"].as_str().unwrap().to_string();
@@ -130,7 +133,9 @@ async fn device_flow_end_to_end_vault_security_and_strict_admin() {
                 .method("POST")
                 .uri("/api/v1/agent/auth/token")
                 .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(json!({ "device_code": device_code }).to_string()))
+                .body(Body::from(
+                    json!({ "device_code": device_code }).to_string(),
+                ))
                 .unwrap(),
         )
         .await
@@ -145,10 +150,12 @@ async fn device_flow_end_to_end_vault_security_and_strict_admin() {
         .header(header::HOST, "sentry.ts.net")
         .body(Body::empty())
         .unwrap();
-    sess_req.extensions_mut().insert(ConnectInfo(SocketAddr::new(
-        IpAddr::V4(Ipv4Addr::new(100, 64, 0, 5)),
-        55555,
-    )));
+    sess_req
+        .extensions_mut()
+        .insert(ConnectInfo(SocketAddr::new(
+            IpAddr::V4(Ipv4Addr::new(100, 64, 0, 5)),
+            55555,
+        )));
     let sess_resp = app.clone().oneshot(sess_req).await.unwrap();
     assert_eq!(sess_resp.status(), StatusCode::OK);
     let sess_cookie = sess_resp
@@ -247,20 +254,28 @@ async fn device_flow_end_to_end_vault_security_and_strict_admin() {
         .method("POST")
         .uri("/api/v1/agent/auth/token")
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(json!({ "device_code": device_code }).to_string()))
+        .body(Body::from(
+            json!({ "device_code": device_code }).to_string(),
+        ))
         .unwrap();
     let req2 = Request::builder()
         .method("POST")
         .uri("/api/v1/agent/auth/token")
         .header(header::CONTENT_TYPE, "application/json")
-        .body(Body::from(json!({ "device_code": device_code }).to_string()))
+        .body(Body::from(
+            json!({ "device_code": device_code }).to_string(),
+        ))
         .unwrap();
     let (r1, r2) = tokio::join!(app.clone().oneshot(req1), app.clone().oneshot(req2));
     let (r1, r2) = (r1.unwrap(), r2.unwrap());
     let mut statuses = vec![r1.status(), r2.status()];
     statuses.sort_by_key(|s| s.as_u16());
     assert_eq!(statuses, vec![StatusCode::OK, StatusCode::BAD_REQUEST]);
-    let ok_resp = if r1.status() == StatusCode::OK { r1 } else { r2 };
+    let ok_resp = if r1.status() == StatusCode::OK {
+        r1
+    } else {
+        r2
+    };
     let tok_json = body_json(ok_resp).await;
     let issued_token = tok_json["token"].as_str().unwrap().to_string();
     assert!(issued_token.starts_with("ps_proj_"));
@@ -302,7 +317,10 @@ async fn device_flow_end_to_end_vault_security_and_strict_admin() {
             IpAddr::V4(Ipv4Addr::new(198, 51, 100, 77)),
             12345,
         )));
-        assert_eq!(app.clone().oneshot(r).await.unwrap().status(), StatusCode::CREATED);
+        assert_eq!(
+            app.clone().oneshot(r).await.unwrap().status(),
+            StatusCode::CREATED
+        );
     }
     let mut r6 = Request::builder()
         .method("POST")
@@ -431,7 +449,11 @@ async fn issue_direct_bugfix_idor_leases_work_queue_and_approval_gates() {
         .create_project_token(pony_sentry_core::CreateProjectTokenInput {
             project_slug: "proj_a".to_string(),
             name: "agent-2".to_string(),
-            scopes: vec![TokenScope::IssuesRead, TokenScope::IssuesWrite, TokenScope::Triage],
+            scopes: vec![
+                TokenScope::IssuesRead,
+                TokenScope::IssuesWrite,
+                TokenScope::Triage,
+            ],
             expires_at: None,
         })
         .await
@@ -479,7 +501,9 @@ async fn issue_direct_bugfix_idor_leases_work_queue_and_approval_gates() {
             .clone()
             .oneshot(
                 Request::builder()
-                    .uri(format!("/api/v1/agent/projects/proj_a/issues/{target}/events"))
+                    .uri(format!(
+                        "/api/v1/agent/projects/proj_a/issues/{target}/events"
+                    ))
                     .header(header::AUTHORIZATION, format!("Bearer {tok_a_full}"))
                     .body(Body::empty())
                     .unwrap(),
@@ -494,7 +518,10 @@ async fn issue_direct_bugfix_idor_leases_work_queue_and_approval_gates() {
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/api/v1/agent/projects/proj_a/issues/{}", issue_a.id))
+                .uri(format!(
+                    "/api/v1/agent/projects/proj_a/issues/{}",
+                    issue_a.id
+                ))
                 .header(header::AUTHORIZATION, format!("Bearer {tok_a_full}"))
                 .body(Body::empty())
                 .unwrap(),
@@ -510,7 +537,10 @@ async fn issue_direct_bugfix_idor_leases_work_queue_and_approval_gates() {
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/api/v1/agent/projects/proj_a/issues/{}/claim", issue_a.id))
+                .uri(format!(
+                    "/api/v1/agent/projects/proj_a/issues/{}/claim",
+                    issue_a.id
+                ))
                 .header(header::AUTHORIZATION, format!("Bearer {tok_a_full}"))
                 .body(Body::empty())
                 .unwrap(),
@@ -525,7 +555,10 @@ async fn issue_direct_bugfix_idor_leases_work_queue_and_approval_gates() {
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/api/v1/agent/projects/proj_a/issues/{}/claim", issue_a.id))
+                .uri(format!(
+                    "/api/v1/agent/projects/proj_a/issues/{}/claim",
+                    issue_a.id
+                ))
                 .header(header::AUTHORIZATION, format!("Bearer {tok_a_agent2}"))
                 .body(Body::empty())
                 .unwrap(),
@@ -541,7 +574,10 @@ async fn issue_direct_bugfix_idor_leases_work_queue_and_approval_gates() {
         .oneshot(
             Request::builder()
                 .method("PATCH")
-                .uri(format!("/api/v1/agent/projects/proj_a/issues/{}", issue_a.id))
+                .uri(format!(
+                    "/api/v1/agent/projects/proj_a/issues/{}",
+                    issue_a.id
+                ))
                 .header(header::AUTHORIZATION, format!("Bearer {tok_a_full}"))
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
@@ -559,7 +595,10 @@ async fn issue_direct_bugfix_idor_leases_work_queue_and_approval_gates() {
         .oneshot(
             Request::builder()
                 .method("PATCH")
-                .uri(format!("/api/v1/agent/projects/proj_a/issues/{}", issue_a.id))
+                .uri(format!(
+                    "/api/v1/agent/projects/proj_a/issues/{}",
+                    issue_a.id
+                ))
                 .header(header::AUTHORIZATION, format!("Bearer {tok_a_full}"))
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
@@ -604,8 +643,14 @@ async fn issue_direct_bugfix_idor_leases_work_queue_and_approval_gates() {
     assert_eq!(create_req1.status(), StatusCode::CREATED);
     let req1_json = body_json(create_req1).await;
     let req1_id = req1_json["id"].as_str().unwrap().to_string();
-    assert!(req1_json["title"].as_str().unwrap().contains("/home/dev/app/src/main.rs"));
-    assert!(req1_json["title"].as_str().unwrap().contains("[REDACTED_SECRET]"));
+    assert!(req1_json["title"]
+        .as_str()
+        .unwrap()
+        .contains("/home/dev/app/src/main.rs"));
+    assert!(req1_json["title"]
+        .as_str()
+        .unwrap()
+        .contains("[REDACTED_SECRET]"));
 
     // Same write token -> minimal deduplicated receipt (no internal fields leaked)
     let dup_same = app
@@ -662,7 +707,9 @@ async fn issue_direct_bugfix_idor_leases_work_queue_and_approval_gates() {
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/api/v1/agent/projects/proj_a/requirements/{req1_id}/claim"))
+                .uri(format!(
+                    "/api/v1/agent/projects/proj_a/requirements/{req1_id}/claim"
+                ))
                 .header(header::AUTHORIZATION, format!("Bearer {tok_a_full}"))
                 .body(Body::empty())
                 .unwrap(),

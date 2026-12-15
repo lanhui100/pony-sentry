@@ -11,10 +11,6 @@ pub mod sqlite_agent_work;
 pub mod sqlite_repository;
 pub mod sqlite_requirements;
 
-pub use db::{create_pool, DatabasePool};
-pub use models::{EvalStatus, Event, Issue, IssueStatus, IssueStatusEnvironmentCount, Platform};
-pub use pg_repository::PgIssueRepository;
-pub use reindex::{FingerprintOut, ReindexPlan, ReindexSummary};
 pub use agent_work::{
     build_work_queue_items, clamp_lease_secs, format_sqlite_utc, generate_device_code,
     generate_user_code, is_agent_transition_blocked_by_approval, is_requirement_approval_gated,
@@ -25,6 +21,10 @@ pub use agent_work::{
     LeaseClaimInput, LeaseHeartbeatInput, LeaseReleaseInput, WorkQueueItem, WorkQueueItemKind,
     WorkQueueQuery, WorkQueueResponse, DEVICE_AUTH_POLL_INTERVAL_SECS, DEVICE_AUTH_TTL_SECS,
 };
+pub use db::{create_pool, DatabasePool};
+pub use models::{EvalStatus, Event, Issue, IssueStatus, IssueStatusEnvironmentCount, Platform};
+pub use pg_repository::PgIssueRepository;
+pub use reindex::{FingerprintOut, ReindexPlan, ReindexSummary};
 pub use repository::{
     AgentWorkRepository, IssueFilter, IssueRepository, NewEventRecord, RepositoryError,
     RequirementRepository, UpsertIssueResult,

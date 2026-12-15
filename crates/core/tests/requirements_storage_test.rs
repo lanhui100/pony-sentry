@@ -432,8 +432,8 @@ async fn reopen_clears_ai_triage_and_non_duplicate_rejects_duplicate_of_id_and_3
         context_json: json!({}),
         attachments_json: json!([]),
         linked_issue_id: None,
-            acceptance_criteria: None,
-            idempotency_key: None,
+        acceptance_criteria: None,
+        idempotency_key: None,
         actor_type: ActorType::Admin,
         actor_id: Some("admin".to_string()),
     };
@@ -559,8 +559,8 @@ async fn concurrent_create_requirement_allocates_contiguous_seq_no() {
                 context_json: json!({}),
                 attachments_json: json!([]),
                 linked_issue_id: None,
-            acceptance_criteria: None,
-            idempotency_key: None,
+                acceptance_criteria: None,
+                idempotency_key: None,
                 actor_type: ActorType::Admin,
                 actor_id: None,
             })
