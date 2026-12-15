@@ -259,6 +259,45 @@ impl SanitizationPipeline {
         Self::sanitize_string_counted(input).0
     }
 
+    /// Redacts only secrets (tokens, passwords, private keys, JWTs) without masking file paths.
+    pub fn redact_secrets_only(input: &str) -> String {
+        SECRET_PATTERNS
+            .replace_all(input, "[REDACTED_SECRET]")
+            .to_string()
+    }
+
+    /// Recursively redacts secrets in JSON values without masking file paths.
+    pub fn redact_secrets_in_json(value: &Value) -> Value {
+        Self::redact_secrets_in_json_inner(value, 0)
+    }
+
+    fn redact_secrets_in_json_inner(value: &Value, depth: usize) -> Value {
+        if depth >= MAX_RECURSION_DEPTH {
+            return value.clone();
+        }
+        match value {
+            Value::String(s) => Value::String(Self::redact_secrets_only(s)),
+            Value::Array(items) => Value::Array(
+                items
+                    .iter()
+                    .map(|v| Self::redact_secrets_in_json_inner(v, depth + 1))
+                    .collect(),
+            ),
+            Value::Object(map) => {
+                let mut out = serde_json::Map::new();
+                for (k, v) in map {
+                    if Self::is_sensitive_key(k) {
+                        out.insert(k.clone(), Value::String("[REDACTED_SECRET]".to_string()));
+                    } else {
+                        out.insert(k.clone(), Self::redact_secrets_in_json_inner(v, depth + 1));
+                    }
+                }
+                Value::Object(out)
+            }
+            other => other.clone(),
+        }
+    }
+
     pub fn sanitize_path_counted(input: &str) -> (String, u64) {
         let mut paths = 0u64;
         let output = USER_PATH_REGEX

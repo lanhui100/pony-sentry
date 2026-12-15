@@ -36,10 +36,12 @@ test('normalizeListPayload handles both bare JSON arrays and { items } envelopes
 })
 
 test('allowedNextStatuses exhaustively matches crates/core/src/requirements.rs', () => {
-  assert.deepEqual(allowedNextStatuses('open'), ['triaging', 'planned', 'in_progress', 'resolved', 'rejected', 'duplicate'])
-  assert.deepEqual(allowedNextStatuses('triaging'), ['open', 'planned', 'in_progress', 'resolved', 'rejected', 'duplicate'])
-  assert.deepEqual(allowedNextStatuses('planned'), ['open', 'triaging', 'in_progress', 'resolved', 'rejected', 'duplicate'])
-  assert.deepEqual(allowedNextStatuses('in_progress'), ['planned', 'resolved', 'rejected', 'duplicate'])
+  assert.deepEqual(allowedNextStatuses('open'), ['triaging', 'needs_clarification', 'awaiting_approval', 'planned', 'in_progress', 'resolved', 'rejected', 'duplicate'])
+  assert.deepEqual(allowedNextStatuses('triaging'), ['open', 'needs_clarification', 'awaiting_approval', 'planned', 'in_progress', 'resolved', 'rejected', 'duplicate'])
+  assert.deepEqual(allowedNextStatuses('needs_clarification'), ['open', 'triaging', 'planned', 'rejected', 'duplicate'])
+  assert.deepEqual(allowedNextStatuses('awaiting_approval'), ['planned', 'open', 'rejected', 'duplicate'])
+  assert.deepEqual(allowedNextStatuses('planned'), ['open', 'triaging', 'needs_clarification', 'awaiting_approval', 'in_progress', 'resolved', 'rejected', 'duplicate'])
+  assert.deepEqual(allowedNextStatuses('in_progress'), ['planned', 'needs_clarification', 'resolved', 'rejected', 'duplicate'])
   assert.deepEqual(allowedNextStatuses('resolved'), ['open'])
   assert.deepEqual(allowedNextStatuses('rejected'), ['open'])
   assert.deepEqual(allowedNextStatuses('duplicate'), ['open'])

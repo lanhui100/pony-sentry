@@ -379,7 +379,7 @@ async fn adversarial_scope_isolation_cross_project_idor_and_trust_spoofing() {
     assert_eq!(issues.as_array().unwrap().len(), 1);
     assert_eq!(issues[0]["project"], "proj_a");
 
-    // Triage token updates status to planned + ai_decision + backlog_ref
+    // Untrusted external requirement cannot be moved directly to planned by Agent (403 human approval gate)
     let resp = app
         .clone()
         .oneshot(
@@ -393,6 +393,30 @@ async fn adversarial_scope_isolation_cross_project_idor_and_trust_spoofing() {
                 .body(Body::from(
                     json!({
                         "status": "planned",
+                        "priority": "p1"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+    // Triage token triages untrusted requirement to awaiting_approval, then Admin approves to planned
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!(
+                    "/api/v1/agent/projects/proj_a/requirements/{req_id}"
+                ))
+                .header(header::AUTHORIZATION, format!("Bearer {triage_tok}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "status": "awaiting_approval",
                         "priority": "p1",
                         "ai_decision": "develop",
                         "ai_summary": "High value export feature",
@@ -406,9 +430,24 @@ async fn adversarial_scope_isolation_cross_project_idor_and_trust_spoofing() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
     let updated = body_json(resp).await;
-    assert_eq!(updated["status"], "planned");
+    assert_eq!(updated["status"], "awaiting_approval");
     assert_eq!(updated["ai_decision"], "develop");
     assert_eq!(updated["backlog_ref"], "B20261210");
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/v1/workspaces/proj_a/requirements/{req_id}"))
+                .header("x-admin-token", "super-secret-admin")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "status": "planned" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
 
     // Revoke triage token -> subsequent call returns 401
     let resp = app

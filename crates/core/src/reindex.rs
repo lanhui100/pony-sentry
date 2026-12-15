@@ -173,6 +173,11 @@ pub fn plan_reindex(
             archive_restored_at,
             // 派生视图字段，不落库（读取时由 handler 从最新事件 payload 取）。
             trace_id: None,
+            claimed_by: None,
+            claimed_at: None,
+            lease_expires_at: None,
+            resolution_note: None,
+            resolution_pr_url: None,
         });
 
         if reusable_old_id.is_some() {
@@ -261,6 +266,11 @@ mod tests {
             archive_restored_at: None,
             // 派生视图字段，不落库（读取时由 handler 从最新事件 payload 取）。
             trace_id: None,
+            claimed_by: None,
+            claimed_at: None,
+            lease_expires_at: None,
+            resolution_note: None,
+            resolution_pr_url: None,
         }
     }
 

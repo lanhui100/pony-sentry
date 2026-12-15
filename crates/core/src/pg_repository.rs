@@ -18,10 +18,11 @@ use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
 
 /// issues 表全量列（对齐 `migrations/postgres/0001` + `0002` + `0004` + `0007`）。
-const ISSUE_COLUMNS: &str =
+pub(crate) const ISSUE_COLUMNS: &str =
     "id, fingerprint, title, culprit, platform, status, assigned_to, count, \
      last_release, project, environment, app, namespace, component, level, source_kind, \
-     first_seen_at, last_seen_at, archived_at, archive_restored_at";
+     first_seen_at, last_seen_at, archived_at, archive_restored_at, \
+     claimed_by, claimed_at, lease_expires_at, resolution_note, resolution_pr_url";
 
 /// events 表全量列（含 0004 新增 event_key / level）。
 ///
@@ -70,6 +71,15 @@ impl PgIssueRepository {
             indexes_skipped = req_report.indexes_skipped,
             "workspaces and requirements schema ensured"
         );
+        // 0009: agent device auth, issue/requirement leases, verification fields, work-queue indexes
+        let agent_report = self.ensure_agent_auth_and_work_queue_schema().await?;
+        tracing::debug!(
+            columns_added = agent_report.columns_added,
+            columns_skipped = agent_report.columns_skipped,
+            indexes_created = agent_report.indexes_created,
+            indexes_skipped = agent_report.indexes_skipped,
+            "agent auth and work queue schema ensured"
+        );
         Ok(())
     }
 
@@ -87,6 +97,15 @@ impl PgIssueRepository {
     ) -> Result<SchemaReport, sqlx::Error> {
         self.ensure_schema(include_str!(
             "../../../migrations/postgres/0008_workspaces_and_requirements.sql"
+        ))
+        .await
+    }
+
+    pub async fn ensure_agent_auth_and_work_queue_schema(
+        &self,
+    ) -> Result<SchemaReport, sqlx::Error> {
+        self.ensure_schema(include_str!(
+            "../../../migrations/postgres/0009_agent_auth_and_work_queue.sql"
         ))
         .await
     }
@@ -120,8 +139,15 @@ impl PgIssueRepository {
                             report.indexes_skipped += 1;
                             continue;
                         }
-                        let concurrent =
-                            statement.replacen("CREATE INDEX", "CREATE INDEX CONCURRENTLY", 1);
+                        let concurrent = if upper.starts_with("CREATE UNIQUE INDEX") {
+                            statement.replacen(
+                                "CREATE UNIQUE INDEX",
+                                "CREATE UNIQUE INDEX CONCURRENTLY",
+                                1,
+                            )
+                        } else {
+                            statement.replacen("CREATE INDEX", "CREATE INDEX CONCURRENTLY", 1)
+                        };
                         match sqlx::query(&concurrent).execute(&self.pool).await {
                             Ok(_) => report.indexes_created += 1,
                             Err(error) => {
@@ -209,7 +235,7 @@ struct UpsertDuplicate {
     event: Event,
 }
 
-fn issue_from_row(row: &sqlx::postgres::PgRow) -> Issue {
+pub(crate) fn issue_from_row(row: &sqlx::postgres::PgRow) -> Issue {
     let status_str: String = row.get("status");
     Issue {
         id: row.get("id"),
@@ -235,6 +261,11 @@ fn issue_from_row(row: &sqlx::postgres::PgRow) -> Issue {
         archive_restored_at: row.get("archive_restored_at"),
         // 读侧派生字段：issues 表无此列，由 handler 读取时从最近一条事件 payload 取。
         trace_id: None,
+        claimed_by: row.get("claimed_by"),
+        claimed_at: row.get("claimed_at"),
+        lease_expires_at: row.get("lease_expires_at"),
+        resolution_note: row.get("resolution_note"),
+        resolution_pr_url: row.get("resolution_pr_url"),
     }
 }
 
@@ -468,6 +499,11 @@ impl IssueRepository for PgIssueRepository {
                     archive_restored_at,
                     // 读侧派生字段（最近一条事件 payload 的 trace_id），仓储层不赋值。
                     trace_id: None,
+                    claimed_by: None,
+                    claimed_at: None,
+                    lease_expires_at: None,
+                    resolution_note: None,
+                    resolution_pr_url: None,
                 }
             }
             None => {
@@ -524,6 +560,11 @@ impl IssueRepository for PgIssueRepository {
                     archive_restored_at: None,
                     // 读侧派生字段（最近一条事件 payload 的 trace_id），仓储层不赋值。
                     trace_id: None,
+                    claimed_by: None,
+                    claimed_at: None,
+                    lease_expires_at: None,
+                    resolution_note: None,
+                    resolution_pr_url: None,
                 }
             }
         };
@@ -613,12 +654,23 @@ impl IssueRepository for PgIssueRepository {
         let issue = self.get_issue(id).await?;
         let new_assigned = assigned_to.or(issue.assigned_to);
 
-        sqlx::query("UPDATE issues SET status = $1, assigned_to = $2 WHERE id = $3")
+        if matches!(status, IssueStatus::Resolved | IssueStatus::Ignored) {
+            sqlx::query(
+                "UPDATE issues SET status = $1, assigned_to = $2, claimed_by = NULL, claimed_at = NULL, lease_expires_at = NULL WHERE id = $3",
+            )
             .bind(status.to_string())
             .bind(&new_assigned)
             .bind(id)
             .execute(&self.pool)
             .await?;
+        } else {
+            sqlx::query("UPDATE issues SET status = $1, assigned_to = $2 WHERE id = $3")
+                .bind(status.to_string())
+                .bind(&new_assigned)
+                .bind(id)
+                .execute(&self.pool)
+                .await?;
+        }
 
         self.get_issue(id).await
     }
@@ -866,8 +918,9 @@ impl IssueGovernanceRepository for PgIssueRepository {
     ) -> Result<Issue, RepositoryError> {
         // 幂等（C2.3）：已归档 → `archived_at` 不变（COALESCE 保留原值）；
         // `archive_restored_at` 不被覆盖（`amend v1.1 A-1`）。
-        let affected =
-            sqlx::query("UPDATE issues SET archived_at = COALESCE(archived_at, $2) WHERE id = $1")
+        let affected = sqlx::query(
+            "UPDATE issues SET archived_at = COALESCE(archived_at, $2), claimed_by = NULL, claimed_at = NULL, lease_expires_at = NULL WHERE id = $1",
+        )
                 .bind(id)
                 .bind(to_micros(archived_at))
                 .execute(&self.pool)
